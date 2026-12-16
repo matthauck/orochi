@@ -30,7 +30,8 @@ orochi task rename <task> <new title...>  # rename a task (branch and slot are u
 orochi attach <task>                      # tmux attach, for tasks using the claude-tmux harness
 orochi tui                                # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see tui.md)
 orochi init                               # write a commented starter config
-orochi doctor                             # check git, claude, tmux, GitHub auth, web assets, config, daemon
+orochi doctor                             # check git, claude, tmux, GitHub auth, web assets, config, the Bazel pool, daemon
+orochi install [--from-source] [--version <v>]   # install the shared Bazel pool's executor (NativeLink) into <data_dir>/bin (configuration.md, "Bazel pool")
 orochi service install                    # launchd plist / systemd user unit
 ```
 

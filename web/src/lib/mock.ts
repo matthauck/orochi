@@ -17,6 +17,7 @@ import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   ClaudeAuthStatus,
   CodexAuthStatus,
+  BazelPoolStatus,
   Completions,
   AgentState,
   AttachmentRef,
@@ -100,6 +101,9 @@ export function createMockApi(): Api {
   let codexAuth: CodexAuthStatus = { available: true, logged_in: false, checked_at: new Date().toISOString() };
   let codexLogin: CodexAuthStatus['login'] = null;
   const codexStatus = (): CodexAuthStatus => ({ ...codexAuth, login: codexLogin ? { ...codexLogin } : null });
+
+  // The shared Bazel pool: off, so the mock shows no chip (set mode 'local' with a repo to try it).
+  let bazelPool: BazelPoolStatus = { mode: 'off', state: 'off', slots: 8, repos: [], install_version: '1.10.0' };
 
   const agentRules: Record<string, string> = {};
   // Stand-in for the daemon's content hash.
@@ -846,6 +850,14 @@ export function createMockApi(): Api {
     },
     async codexAuth() {
       return codexStatus();
+    },
+    async bazelPool() {
+      return { ...bazelPool };
+    },
+    async bazelPoolInstall() {
+      bazelPool = { ...bazelPool, state: 'idle', executor: '~/.local/share/orochi/bin/nativelink', message: null };
+      emit({ type: 'bazel_pool', status: { ...bazelPool } });
+      return { ...bazelPool };
     },
     async codexLoginStart(method) {
       const id = `L${Date.now()}`;

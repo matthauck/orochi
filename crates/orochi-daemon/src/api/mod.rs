@@ -1,5 +1,6 @@
 //! HTTP + WebSocket API (see docs/api.md).
 
+mod bazel;
 mod claude;
 mod codex;
 mod comments;
@@ -371,6 +372,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/usage", get(misc::usage))
         .route("/api/keys", get(keys::list))
         .route("/api/keys/unlock", post(keys::unlock))
+        .route("/api/bazel-pool", get(bazel::status))
+        .route("/api/bazel-pool/install", post(bazel::install))
         .route("/api/claude/auth", get(claude::status))
         .route(
             "/api/claude/auth/login",

@@ -240,6 +240,7 @@ impl Config {
                 o.validate(&f.id)?;
             }
         }
+        self.bazel.validate()?;
         if let Some(a) = &self.ssh_agent {
             a.validate()?;
         }

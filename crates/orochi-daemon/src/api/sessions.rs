@@ -48,6 +48,7 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "codex", "auth", "login"] if write && *method == Method::POST => {
             Some("signing the host's codex in to an account")
         }
+        ["api", "bazel-pool", ..] if write => Some("installing software on the host"),
         ["api", "shutdown"] => Some("daemon control"),
         ["api", "drain"] if write => Some("daemon control"),
         // A passphrase-guessing oracle for what may be the user's main ssh key; while it is
@@ -364,6 +365,8 @@ mod tests {
         assert!(!d(Method::GET, "/api/claude/auth"));
         assert!(d(Method::POST, "/api/codex/auth/login"));
         assert!(!d(Method::DELETE, "/api/codex/auth/login"));
+        assert!(d(Method::POST, "/api/bazel-pool/install"));
+        assert!(!d(Method::GET, "/api/bazel-pool"));
         assert!(!d(Method::GET, "/api/codex/auth"));
         assert!(d(Method::POST, "/api/keys/unlock"));
         assert!(!d(Method::GET, "/api/keys"));

@@ -307,6 +307,7 @@ A `mobile` client can read everything and create tasks, prompt agents, comment, 
 - Sending a prompt or waking an agent (`POST /api/tasks/:id/messages`, `.../messages/:seq/steer`, `.../comments/send`) on a task whose effective permission mode is not `auto` or `plan` (so also `bypassPermissions`, `acceptEdits`, `default`; a task with no mode of its own follows the configured default) is `403`.
 - `POST /api/tasks/:id/archive` and `/done` with `force` or `branch=delete`, `DELETE /api/tasks/:id` (a `dry_run=true` preview is fine), and `POST /api/tasks/:id/rewind` with `restore` `both` (the default) or `code` are `403`: they destroy unsaved work, branches or files. A rewind with `restore: "conversation"` is allowed, as is `POST /api/tasks/archive_done` (it never forces or deletes branches). Do those from the host.
 - `POST /api/codex/auth/login` is `403` too (same reason); `GET /api/codex/auth` and `DELETE /api/codex/auth/login` are fine.
+- `POST /api/bazel-pool/install` is `403`: it installs software on the host.
 - `POST /api/claude/auth/login` and `/login/code` are `403`: they could sign the host's `claude` in to another account. `GET /api/claude/auth` and `DELETE /api/claude/auth/login` (cancel) are fine.
 - Prompt text (a new task's `prompt`, a PR task's `prompt`, a message's `text`) whose first non-space character is `!`, or that starts with a Claude TUI built-in that edits permissions, tools or config or opens an editor (`/permissions`, `/allowed-tools`, `/hooks`, `/mcp`, `/config`, `/settings`, `/memory`, `/add-dir`, `/agents`, `/plugin(s)`, `/sandbox`, `/statusline`, `/ide`, `/login`, `/logout`, `/terminal-setup`, `/install-github-app`), is `403`: a `claude-tmux` task types prompts into Claude's TUI, where `!` runs a bash-mode command with no permission check. Other slash commands (`/review-pr`, `/compact`, ...) are fine.
 - `GET /api/options` lists only `auto` under `permission_modes` and shows `auto` as the default for every kind.
@@ -359,6 +360,13 @@ Read the daemon host's Claude Code login and renew it from any client, so an exp
 - `DELETE /api/codex/auth/login` ends the flow (`account/login/cancel`) and forgets it -> `CodexAuthStatus` with `login: null`.
 - Flows live in memory only (a restart drops them) and are killed after 15 minutes. A finished flow stays in `login` until it is cancelled or replaced. Mobile clients may read the status and cancel a flow, but starting one and posting the code are `403` (see Mobile scope).
 - Event: `{ "type": "claude_auth", "status": ClaudeAuthStatus }` when a flow starts, changes state or is cancelled.
+- An older daemon answers `404`.
+
+### `GET /api/bazel-pool`, `POST /api/bazel-pool/install`  (the shared Bazel pool)
+The shared Bazel pool (`docs/build-resources.md`): one local REAPI executor per host that tasks in repos with `[bazel] pool = true` in `.orochi/repo.toml` build through (configuration.md, "Bazel pool").
+- `GET /api/bazel-pool[?refresh=true]` -> `BazelPoolStatus`: `{ "mode": "off"|"local"|"remote", "state": "off"|"not_installed"|"idle"|"starting"|"running"|"failed"|"installing", "executor"?: string, "endpoint"?: string, "slots": int, "repos": [repo_id], "message"?: string, "install_version": string }`. `executor` is the binary in use (local mode, when found); `endpoint` is what Bazel connects to (`grpc://127.0.0.1:<port>` locally, else the configured URL); `repos` are the repos that enable the pool; `message` says why it failed (with the end of the executor's log) or what an install is doing; `install_version` is the release `orochi install` fetches. `idle`: installed, not started yet (it starts when a task of an enabled repo first needs it). `failed` is retried with backoff. `refresh=true` also publishes the status as an event (`orochi install` uses it).
+- `POST /api/bazel-pool/install` (no body) downloads the pinned prebuilt executor into `<data_dir>/bin`, as `orochi install` does, and answers `200 -> BazelPoolStatus`; `500` with the reason when the download or checksum check fails (nothing is installed then). `403` for a mobile client.
+- Event: `{ "type": "bazel_pool", "status": BazelPoolStatus }` when the state changes, an install starts or ends, or a repo is first seen to enable the pool.
 - An older daemon answers `404`.
 
 ## Repos

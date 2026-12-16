@@ -25,6 +25,23 @@ pub struct RepoConfig {
     /// Paths kept by `git clean -fdx` on release.
     pub clean_exclude: Vec<String>,
     pub hooks: Hooks,
+    /// `[bazel]`: whether this repo's tasks use the shared Bazel pool.
+    #[serde(skip_serializing_if = "RepoBazel::is_default")]
+    pub bazel: RepoBazel,
+}
+
+/// `.orochi/repo.toml` `[bazel]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoBazel {
+    /// Route this repo's Bazel builds through the shared pool (`[bazel]` in config.toml).
+    pub pool: bool,
+}
+
+impl RepoBazel {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +62,7 @@ impl Default for RepoConfig {
             default_harness: None,
             clean_exclude: vec!["target".into(), "node_modules".into()],
             hooks: Hooks::default(),
+            bazel: RepoBazel::default(),
         }
     }
 }

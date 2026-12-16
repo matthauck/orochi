@@ -65,6 +65,9 @@ impl AppState {
         if old.ssh_agent != self.config().ssh_agent {
             self.start_ssh_agent().await;
         }
+        if old.bazel != self.config().bazel {
+            self.bazel_config_changed().await;
+        }
         self.reload_rules().await;
         tracing::info!(path = %path.display(), ?restart, "config reloaded");
         self.audit(

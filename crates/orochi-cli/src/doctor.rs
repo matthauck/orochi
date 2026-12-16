@@ -227,6 +227,32 @@ pub fn check_github(home: Option<&Path>) -> Check {
     }
 }
 
+/// The shared Bazel pool (`[bazel]`): whether its executor is installed. Never fails the run;
+/// the pool is used only in repos that enable it.
+pub fn check_bazel_pool(
+    cfg: &orochi_core::BazelConfig,
+    data_dir: &Path,
+    path_var: Option<&str>,
+) -> Check {
+    use orochi_core::bazel_pool::PoolMode;
+    match cfg.mode() {
+        PoolMode::Off => Check::ok("bazel pool", "off"),
+        PoolMode::Remote(url) => Check::ok("bazel pool", format!("remote executor {url}")),
+        PoolMode::Local => match orochi_daemon::bazel_install::resolve_executor(
+            &cfg.executor,
+            data_dir,
+            path_var,
+        ) {
+            Some(p) => Check::ok("bazel pool", format!("executor {}", p.display())),
+            None => Check::warn(
+                "bazel pool",
+                format!("executor `{}` not installed (optional)", cfg.executor),
+                "run `orochi install` if a repo enables `[bazel] pool` (docs/build-resources.md)",
+            ),
+        },
+    }
+}
+
 pub fn check_web(dir: Option<&Path>) -> Check {
     match dir {
         Some(d) if d.join("index.html").is_file() => {
@@ -281,6 +307,23 @@ pub fn report(checks: &[Check]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bazel_pool_is_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = orochi_core::BazelConfig::default();
+        let missing = check_bazel_pool(&cfg, dir.path(), Some("/nonexistent"));
+        assert_eq!(missing.level, Level::Warn);
+        assert!(missing.hint.unwrap().contains("orochi install"));
+        let bin = orochi_daemon::bazel_install::bin_dir(dir.path());
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("nativelink"), "").unwrap();
+        let found = check_bazel_pool(&cfg, dir.path(), None);
+        assert_eq!(found.level, Level::Ok);
+        assert!(found.detail.contains("nativelink"));
+        cfg.pool = "off".into();
+        assert_eq!(check_bazel_pool(&cfg, dir.path(), None).detail, "off");
+    }
 
     #[test]
     fn versions_parse() {

@@ -796,6 +796,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         | Event::TurnSnapshotted { .. }
         | Event::DrainStatus { .. }
         | Event::ClaudeAuth { .. }
+        | Event::BazelPool { .. }
         | Event::KeyStatus { .. } => {}
         Event::CodexAuth { status } => m.codex_signed_out = codex_signed_out(&status),
         Event::PlanLimits { limits, vendor } => {

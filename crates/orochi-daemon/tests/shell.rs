@@ -530,3 +530,206 @@ async fn commands_get_the_artifact_tools_unless_the_login_shell_opts_out() {
         assert_eq!(done["output"], want, "{name}: {done}");
     }
 }
+
+/// A stand-in for NativeLink: listens on the public port named in the config it is given.
+const FAKE_EXECUTOR: &str = r#"#!/usr/bin/env python3
+import json, socket, sys
+cfg = json.load(open(sys.argv[1]))
+host, port = cfg["servers"][0]["listener"]["http"]["socket_address"].rsplit(":", 1)
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((host, int(port)))
+s.listen(16)
+print("fake executor listening", flush=True)
+while True:
+    c, _ = s.accept()
+    c.close()
+"#;
+
+/// Turn the shared Bazel pool on for `repo` in its `.orochi/repo.toml`.
+async fn enable_pool(e: &Env, repo: &str) {
+    let (_, list) = e.get("/api/repos").await;
+    let root = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == repo)
+        .unwrap()["root_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = Path::new(&root).join(".orochi/repo.toml");
+    let mut toml = std::fs::read_to_string(&path).unwrap();
+    toml.push_str("\n[bazel]\npool = true\n");
+    std::fs::write(&path, toml).unwrap();
+}
+
+async fn pool_state(e: &Env, want: &str, within: Duration) -> Value {
+    let start = Instant::now();
+    loop {
+        let (st, s) = e.get("/api/bazel-pool").await;
+        assert_eq!(st, 200, "{s}");
+        if s["state"] == want {
+            return s;
+        }
+        assert!(start.elapsed() < within, "pool never reached {want}: {s}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn bazel_pool_wires_tasks_of_repos_that_enable_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = fake_shell(tmp.path(), "fake-nativelink", FAKE_EXECUTOR);
+    let e = setup(|c| c.bazel.executor = exe.clone()).await;
+    e.state.enable_bazel_pool();
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+
+    // Not enabled for the repo yet: Bazel runs as without orochi.
+    let s = pool_state(&e, "idle", Duration::from_secs(5)).await;
+    assert_eq!(s["mode"], "local");
+    assert_eq!(s["executor"], exe.as_str());
+    assert_eq!(s["repos"], json!([]));
+    let r = e.run(&tid, "echo rc=${OROCHI_BAZELRC:-unset}").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    assert_eq!(done["output"], "rc=unset\n", "{done}");
+
+    enable_pool(&e, &repo).await;
+    let r = e
+        .run(
+            &tid,
+            "echo \"$PATH\" | cut -d: -f1; echo \"$OROCHI_BAZELRC\"; grep remote_executor \"$OROCHI_BAZELRC\"; command -v bazel",
+        )
+        .await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    let out = done["output"].as_str().unwrap().to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    let data = e._tmp.path().join("data/bazel-pool");
+    assert_eq!(lines[0], data.join("bin").display().to_string(), "{out}");
+    assert_eq!(
+        lines[1],
+        data.join("orochi.bazelrc").display().to_string(),
+        "{out}"
+    );
+    assert!(
+        lines[2].starts_with("build --remote_executor=grpc://127.0.0.1:"),
+        "{out}"
+    );
+    assert_eq!(
+        lines[3],
+        data.join("bin/bazel").display().to_string(),
+        "{out}"
+    );
+
+    // The first such task started the executor; it listens where the rc points.
+    let s = pool_state(&e, "running", Duration::from_secs(20)).await;
+    assert_eq!(s["repos"], json!([repo]));
+    let endpoint = s["endpoint"].as_str().unwrap().to_string();
+    assert_eq!(lines[2], format!("build --remote_executor={endpoint}"));
+    let port: u16 = endpoint.rsplit(':').next().unwrap().parse().unwrap();
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok());
+
+    // Daemon shutdown stops it.
+    e.state.shutdown_all().await;
+    let start = Instant::now();
+    while tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "executor still listening"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn bazel_pool_reports_a_missing_or_crashing_executor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("no-such-nativelink").display().to_string();
+    let e = setup(|c| c.bazel.executor = missing.clone()).await;
+    e.state.enable_bazel_pool();
+    let repo = e.repo().await;
+    enable_pool(&e, &repo).await;
+    let (tid, _) = e.task(&repo).await;
+
+    // Not installed: the status says so and tasks build without the pool.
+    let s = pool_state(&e, "not_installed", Duration::from_secs(5)).await;
+    assert_eq!(s["install_version"], "1.10.0");
+    let r = e.run(&tid, "echo rc=${OROCHI_BAZELRC:-unset}").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    assert_eq!(done["output"], "rc=unset\n", "{done}");
+
+    // An executor that dies at once: failed, with the end of its log, and retried.
+    std::fs::write(&missing, "#!/bin/sh\necho 'boom: bad config' >&2\nexit 3\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let r = e.run(&tid, "true").await;
+    e.finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    let s = pool_state(&e, "failed", Duration::from_secs(20)).await;
+    let msg = s["message"].as_str().unwrap();
+    assert!(
+        msg.contains("exited") && msg.contains("boom: bad config"),
+        "{msg}"
+    );
+    e.state.shutdown_all().await;
+}
+
+/// The generated config works with the real executor. Opt in with
+/// `NATIVELINK_BIN=/path/to/nativelink cargo test -p orochi-daemon --test shell -- --ignored real_nativelink`.
+#[tokio::test]
+#[ignore = "needs a NativeLink binary in NATIVELINK_BIN"]
+async fn bazel_pool_starts_the_real_nativelink() {
+    let Ok(exe) = std::env::var("NATIVELINK_BIN") else {
+        return;
+    };
+    let e = setup(|c| c.bazel.executor = exe.clone()).await;
+    e.state.enable_bazel_pool();
+    let repo = e.repo().await;
+    enable_pool(&e, &repo).await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e.run(&tid, "true").await;
+    e.finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    let s = pool_state(&e, "running", Duration::from_secs(30)).await;
+    assert!(s["endpoint"]
+        .as_str()
+        .unwrap()
+        .starts_with("grpc://127.0.0.1:"));
+    // With `BAZEL_SAMPLE` naming a Bazel workspace (and `bazel` on PATH), build it through the
+    // shim: every action runs in the pool.
+    if let Ok(ws) = std::env::var("BAZEL_SAMPLE") {
+        let r = e
+            .run(
+                &tid,
+                &format!(
+                    "cd '{ws}' && bazel clean && bazel build //... 2>&1 | tail -4; bazel shutdown"
+                ),
+            )
+            .await;
+        let done = e
+            .finished(
+                &tid,
+                r["run_id"].as_str().unwrap(),
+                Duration::from_secs(600),
+            )
+            .await;
+        let out = done["output"].as_str().unwrap();
+        assert!(
+            out.contains("remote") && out.contains("Build completed successfully"),
+            "{out}"
+        );
+    }
+    e.state.shutdown_all().await;
+}

@@ -206,6 +206,25 @@ export async function refetchCodexAuth(refresh = false) {
   } catch { /* older daemon, or offline */ }
 }
 
+/** Re-read the shared Bazel pool's status. An older daemon (404) leaves it `null`. */
+export async function refetchBazelPool() {
+  try {
+    store.bazelPool = await api.bazelPool();
+  } catch { /* older daemon, or offline */ }
+}
+
+/** Install the shared Bazel pool's executor on the host (as `orochi install`). */
+export async function installBazelPool() {
+  if (ui.whoami.scope === 'mobile') return toast('Installing software on the host is not allowed from a mobile client: run `orochi install` there', 'error');
+  try {
+    store.bazelPool = await api.bazelPoolInstall();
+    toast('Bazel pool executor installed', 'info');
+  } catch (e) {
+    toast(`Installing the Bazel pool executor failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    void refetchBazelPool();
+  }
+}
+
 export function openCodexLogin() {
   if (ui.whoami.scope === 'mobile') return toast('Signing the host in to Codex is not allowed from a mobile client: do it on the host', 'error');
   ui.codexLogin = true;
@@ -570,6 +589,7 @@ export async function refetchAll() {
     // Not awaited: `claude auth status` can take a moment and nothing else waits on it.
     void refetchClaudeAuth();
     void refetchCodexAuth();
+    void refetchBazelPool();
     void refetchKeys();
     store.usage = usage;
     if (who) ui.whoami = who;

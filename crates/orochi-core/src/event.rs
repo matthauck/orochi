@@ -142,6 +142,11 @@ pub enum Event {
     ClaudeAuth {
         status: crate::claude_auth::ClaudeAuthStatus,
     },
+    /// The shared Bazel pool changed state (`/api/bazel-pool`); same body as
+    /// `GET /api/bazel-pool`.
+    BazelPool {
+        status: crate::bazel_pool::BazelPoolStatus,
+    },
     /// A key the daemon holds changed state (`/api/keys`): loaded, locked, unlocked, unusable.
     KeyStatus {
         key: crate::keys::KeyStatus,
