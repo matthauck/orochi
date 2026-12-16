@@ -43,6 +43,10 @@ import type {
   RuleView,
   RulesStatus,
   SendCommentsResult,
+  ReportChoice,
+  ReportItem,
+  ReportStatus,
+  SendReportResult,
   Slot,
   TaskDeleteSummary,
   WorktreePrune,
@@ -331,6 +335,14 @@ export interface Api {
     taskId: string,
     req: { comment_ids?: string[]; note?: string },
   ): Promise<SendCommentsResult>;
+  // Task report (docs/report.md)
+  listReport(taskId: string): Promise<ReportItem[]>;
+  patchReportItem(
+    taskId: string,
+    itemId: string,
+    patch: { response?: { choice: ReportChoice; note?: string } | null; status?: ReportStatus },
+  ): Promise<ReportItem>;
+  sendReport(taskId: string): Promise<SendReportResult>;
   // M3: PR inbox (docs/api-m3.md)
   listPrs(q?: PrQuery): Promise<PrView[]>;
   getPr(ref: PrRef): Promise<PrDetailView>;
@@ -627,6 +639,9 @@ export function createHttpApi(): Api {
     updateComment: (id, cid, patch) => req('PATCH', `/api/tasks/${id}/comments/${cid}`, patch),
     deleteComment: (id, cid) => req('DELETE', `/api/tasks/${id}/comments/${cid}`),
     sendComments: (id, r) => req('POST', `/api/tasks/${id}/comments/send`, r),
+    listReport: (id) => req('GET', `/api/tasks/${id}/report`),
+    patchReportItem: (id, item, patch) => req('PATCH', `/api/tasks/${id}/report/${item}`, patch),
+    sendReport: (id) => req('POST', `/api/tasks/${id}/report/send`, {}),
     listPrs: (q = {}) => req('GET', `/api/prs${qs({ ...q })}`),
     getPr: (r) => req('GET', prPath(r)),
     prSeen: (r) => req('POST', `${prPath(r)}/seen`),

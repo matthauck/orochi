@@ -9,6 +9,7 @@ mod internal;
 mod keys;
 mod misc;
 mod prs;
+mod report;
 mod repos;
 mod rules;
 mod sessions;
@@ -307,6 +308,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/tasks/{id}/comments/{cid}",
             axum::routing::patch(comments::patch).delete(comments::delete),
         )
+        .route("/api/tasks/{id}/report", get(report::list))
+        .route("/api/tasks/{id}/report/send", post(report::send))
+        .route(
+            "/api/tasks/{id}/report/{item}",
+            axum::routing::patch(report::patch),
+        )
         // permissions / inbox / usage
         .route("/api/permissions", get(misc::pending_permissions))
         .route("/api/permissions/{id}", post(misc::decide))
@@ -424,6 +431,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/set-parent", post(internal::set_parent))
         .route("/internal/list-tasks", post(internal::list_tasks))
         .route("/internal/message-task", post(internal::message_task))
+        .route("/internal/report", post(internal::report))
         .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
         // Inner of the two: runs after `require_token` has set the `Caller`.

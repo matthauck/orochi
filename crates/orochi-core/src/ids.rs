@@ -64,6 +64,8 @@ id_type!(/// Line comment identifier.
     CommentId);
 id_type!(/// A `!` shell command run in a task's worktree.
     ShellRunId);
+id_type!(/// An item of a task's report (docs/report.md).
+    ReportItemId);
 
 #[cfg(test)]
 mod tests {

@@ -433,3 +433,25 @@ pub async fn tool_exit_worktree(
 pub async fn drain(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"draining": s.is_draining()}))
 }
+
+#[derive(Deserialize)]
+struct ReportReq {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    items: Vec<crate::report::ItemInput>,
+}
+
+/// `POST /internal/report` (`report` MCP tool): add to or update the session's task report
+/// (docs/report.md). `400` names the first invalid item; nothing is written then.
+pub async fn report(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: ReportReq = parse_body(&body)?;
+    let out = s
+        .agent_report(&acting_session(&caller, Some(&req.session_id))?, req.items)
+        .await?;
+    Ok(Json(out))
+}

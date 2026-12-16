@@ -24,6 +24,8 @@ describe('router', () => {
     expect(formatRoute({ kind: 'task', id: 'T1', tab: 'diff' })).toBe('#/task/T1/diff');
     expect(formatRoute({ kind: 'task', id: 'T1', tab: 'terminal' })).toBe('#/task/T1/terminal');
     expect(parseHash('#/task/T1/terminal')).toEqual({ kind: 'task', id: 'T1', tab: 'terminal' });
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'report' })).toBe('#/task/T1/report');
+    expect(parseHash('#/task/T1/report')).toEqual({ kind: 'task', id: 'T1', tab: 'report' });
     expect(formatRoute({ kind: 'task', id: 'T1', tab: 'transcript' })).toBe('#/task/T1');
     expect(formatRoute({ kind: 'task', id: 'T1' })).toBe('#/task/T1');
     expect(parseHash(formatRoute({ kind: 'task', id: 'T 1', tab: 'diff' }))).toEqual({ kind: 'task', id: 'T 1', tab: 'diff' });

@@ -9962,3 +9962,245 @@ async fn claude_sessions_leave_the_repo_hooks_to_claude() {
     assert_eq!(fake.sent().len(), 2);
     assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn task_report_records_shares_answers_and_flows_down() {
+    let env = setup().await;
+    let e = &env;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let top = id_of(&e.new_task(&rid, "top").await);
+    let kid = id_of(&e.new_task(&rid, "kid").await);
+    for t in [&top, &kid] {
+        e.wait_turns(t, 1).await;
+    }
+    patch_task(e, &kid, json!({"parent_id": top})).await;
+    let session_of = |t: &str| {
+        let t = TaskId(t.to_string());
+        async move { e.store.latest_session_for_task(&t).await.unwrap().unwrap() }
+    };
+    let kid_session = session_of(&kid).await;
+    let top_session = session_of(&top).await;
+    let report = |session: &orochi_core::Session, body: Value| {
+        let mut body = body;
+        body["session_id"] = json!(session.id);
+        let req = e
+            .http
+            .post(format!("{}/internal/report", e.base))
+            .bearer_auth(e.state.session_token_for_test(&session.id))
+            .json(&body);
+        async move {
+            let r = req.send().await.unwrap();
+            let st = r.status().as_u16();
+            (st, r.json::<Value>().await.unwrap())
+        }
+    };
+    let list = |t: &str| {
+        let path = format!("/api/tasks/{t}/report");
+        async move {
+            let (st, v) = e.get(&path).await;
+            assert_eq!(st, 200, "{v}");
+            v.as_array().unwrap().clone()
+        }
+    };
+
+    // The subtask records a fixed finding, a held decision it shares, and a follow-up.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [
+            {"kind": "review", "status": "fixed", "title": "Unchecked unwrap in the poller",
+             "severity": "important", "refs": ["src/poller.rs:88"]},
+            {"kind": "decision", "status": "held", "title": "Keep items in their own table",
+             "detail": "They carry responses.", "share_with_parent": true},
+            {"kind": "follow-up", "status": "open", "title": "Drop the old endpoint"}
+        ]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let ids: Vec<String> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids.len(), 3, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Shared 1"), "{v}");
+    let (review, decision, follow) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+
+    // Anything invalid writes nothing.
+    for bad in [
+        json!({"items": [{"kind": "review", "status": "fixed", "title": "ok"},
+                         {"kind": "review", "status": "fixed", "title": "x".repeat(121)}]}),
+        json!({"items": [{"kind": "review", "status": "settled", "title": "wrong status"}]}),
+        json!({"items": [{"kind": "question", "status": "held", "title": "no such kind"}]}),
+        json!({"items": [{"kind": "decision", "status": "held", "title": "t", "severity": "minor"}]}),
+        json!({"items": [{"id": "nope", "status": "fixed"}]}),
+        json!({"items": [{"id": review, "kind": "decision"}]}),
+    ] {
+        let (st, v) = report(&kid_session, bad).await;
+        assert_eq!(st, 400, "{v}");
+    }
+    let kid_items = list(&kid).await;
+    assert_eq!(kid_items.len(), 3);
+    assert_eq!(kid_items[0]["severity"], "important");
+    assert_eq!(kid_items[0]["refs"], json!(["src/poller.rs:88"]));
+    assert_eq!(kid_items[2]["kind"], "follow_up");
+
+    // The parent's report has one linked row, and its agent hears of it at its next message.
+    let top_items = list(&top).await;
+    assert_eq!(top_items.len(), 1, "{top_items:?}");
+    let linked = top_items[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(top_items[0]["source"]["task_id"], kid.as_str());
+    assert_eq!(top_items[0]["source"]["item_id"], decision.as_str());
+    assert_eq!(top_items[0]["source"]["title"], "kid");
+    assert!(e.state.parent_hints_for_test(&TaskId(top.clone())).await >= 1);
+    // The idle parent gets it in front of its next message, as a notice of its own.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{top}/messages"),
+            json!({"text": "carry on"}),
+        )
+        .await;
+    assert!(st < 300 && v["entry"]["text"] == "carry on", "{st} {v}");
+    e.wait_turns(&top, 2).await;
+    let users = transcript_users(e, &top).await;
+    let notice = users
+        .iter()
+        .find(|u| u["notice"] == "subtask_shared")
+        .unwrap_or_else(|| panic!("{users:?}"));
+    let text = notice["text"].as_str().unwrap();
+    assert!(
+        text.contains("subtask \"kid\"") && text.contains("Keep items in their own table"),
+        "{text}"
+    );
+    assert_eq!(e.state.parent_hints_for_test(&TaskId(top.clone())).await, 0);
+
+    // Settling the decision updates the linked row; the parent cannot update it itself.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [{"id": decision, "status": "settled"}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(list(&top).await[0]["status"], "settled");
+    let (st, v) = report(
+        &top_session,
+        json!({"items": [{"id": linked, "status": "held"}]}),
+    )
+    .await;
+    assert_eq!(st, 400, "{v}");
+    // An empty call lists the report.
+    let (st, v) = report(&top_session, json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("from subtask \"kid\""),
+        "{v}"
+    );
+
+    // The user answers: a response per item, a follow-up dismissed; linked rows are answered in
+    // the subtask.
+    let patch = |t: &str, item: &str, body: Value| {
+        let path = format!("/api/tasks/{t}/report/{item}");
+        async move { e.req("PATCH", &path, Some(body)).await }
+    };
+    let (st, v) = patch(
+        &kid,
+        &review,
+        json!({"response": {"choice": "decline", "note": "leave it"}}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["response"]["choice"], "decline");
+    assert!(v["response"]["sent_at"].is_null());
+    let (st, _) = patch(&kid, &decision, json!({"response": {"choice": "change"}})).await;
+    assert_eq!(st, 400, "change needs a note");
+    let (st, _) = patch(&kid, &decision, json!({"response": {"choice": "fix"}})).await;
+    assert_eq!(st, 400, "a decision takes accept or change");
+    let (st, _) = patch(&top, &linked, json!({"response": {"choice": "accept"}})).await;
+    assert_eq!(st, 409);
+    let (st, _) = patch(&kid, &follow, json!({"response": {"choice": "accept"}})).await;
+    assert_eq!(st, 400);
+    let (st, v) = patch(&kid, &follow, json!({"status": "dismissed"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["status"], "dismissed");
+    let (st, _) = patch(&kid, &review, json!({"status": "declined"})).await;
+    assert_eq!(st, 400, "a review's status is the agent's");
+
+    // Sending composes one message and marks the responses sent.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{kid}/report/send"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["item_ids"], json!([review]));
+    e.wait_turns(&kid, 2).await;
+    let users = transcript_users(e, &kid).await;
+    let last = users.last().unwrap()["text"].as_str().unwrap().to_string();
+    assert!(
+        last.starts_with("[report: responses from the user]"),
+        "{last}"
+    );
+    assert!(last.contains("leave it (decline). leave it"), "{last}");
+    assert!(list(&kid).await[0]["response"]["sent_at"].is_string());
+    let (st, _) = e
+        .post(&format!("/api/tasks/{kid}/report/send"), json!({}))
+        .await;
+    assert_eq!(st, 400, "nothing pending");
+    let (st, _) = patch(&kid, &review, json!({"response": null})).await;
+    assert_eq!(st, 409, "a sent response stays");
+
+    // A later decision supersedes the first.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [{"kind": "decision", "status": "settled",
+                          "title": "Keep items in the transcript after all", "supersedes": decision}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let newer = v["items"][0]["id"].as_str().unwrap().to_string();
+    let first = list(&kid)
+        .await
+        .into_iter()
+        .find(|i| i["id"] == decision.as_str())
+        .unwrap();
+    assert_eq!(first["status"], "superseded");
+    assert_eq!(first["superseded_by"], newer.as_str());
+    assert_eq!(list(&top).await[0]["status"], "superseded");
+
+    // The parent's settled decisions go after a spawned task's prompt.
+    let (st, v) = report(
+        &top_session,
+        json!({"items": [{"kind": "decision", "status": "settled", "title": "Ship behind a flag",
+                          "detail": "Off by default."}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let r = e
+        .http
+        .post(format!("{}/internal/spawn-task", e.base))
+        .bearer_auth(e.state.session_token_for_test(&top_session.id))
+        .json(&json!({"session_id": top_session.id, "prompt": "do the next part"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let spawned: Value = r.json().await.unwrap();
+    let child = spawned["task_id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    let first = transcript_users(e, &child).await[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        first.starts_with("do the next part\n\n[orochi: settled decisions"),
+        "{first}"
+    );
+    assert!(
+        first.contains("- Ship behind a flag: Off by default."),
+        "{first}"
+    );
+    assert!(!first.contains("in their own table"), "superseded: {first}");
+}

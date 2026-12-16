@@ -34,7 +34,8 @@ pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 /// `orochi` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment,
 /// `ci_status` reads (and can wait for) the PR's CI, `todo_write` keeps the agent's task list
 /// `set_base_branch` picks the branch the task's diff is against, `set_parent` regroups tasks in
-/// the task list and `get_repo_rules` reads the user's per-repo rules; they write only to
+/// the task list, `get_repo_rules` reads the user's per-repo rules and `report` keeps the task's
+/// report (docs/report.md); they write only to
 /// orochi's own state (or nothing at all), so they
 /// never raise a permission prompt, even in the read-only review/triage permission modes.
 /// `archive_task` is not here: the session's permission mode decides it (`auto`'s classifier,
@@ -44,8 +45,9 @@ pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 /// `message_task`: it makes another agent act (with that agent's permissions), so it goes
 /// through the session's permission mode: `auto`'s classifier judges each message, manual
 /// asks.
-pub const PREALLOWED_TOOLS: [&str; 7] = [
+pub const PREALLOWED_TOOLS: [&str; 8] = [
     "mcp__orochi__comment_reply",
+    "mcp__orochi__report",
     "mcp__orochi__ci_status",
     "mcp__orochi__todo_write",
     "mcp__orochi__set_base_branch",

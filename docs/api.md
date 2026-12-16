@@ -574,7 +574,7 @@ Brings the task back so it can be worked on again: clears `archived_at` and `don
 #### `DELETE /api/tasks/:id[?dry_run=true]`
 Irreversible, for done (or archived) tasks only (`409` otherwise). With `dry_run=true` nothing changes and the same summary is returned with `"dry_run": true` (clients show it in the confirm step). What happens:
 
-- Removed from the store: the task, its sessions, turns, transcript, comments, permission records and allow rules.
+- Removed from the store: the task, its sessions, turns, transcript, comments, report items, permission records and allow rules.
 - Kept as history: the audit log (a `task_deleted` entry with the summary is appended), rule firings, usage rollups.
 - Snapshot refs `refs/orochi/<task>/*` are deleted from the bare repo.
 - The local branch (`refs/heads/<branch>` of the bare repo) is deleted only if nothing on it would be lost, judged from the remote-tracking refs the last fetch left (no fetch, push or other remote access happens): fully contained in `origin/<branch>` ("fully pushed") or in `origin/<default branch>` ("merged"). Otherwise it is kept and `branch.reason` says why: `has unpushed commits`, `it is the default branch`, `checked out in worktree <path>`, `also used by task "<title>"` (a shared PR branch).
@@ -773,7 +773,7 @@ Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth, but these also accept a session's **agent token** (`<data_dir>/run/<session>.token`, see Auth), which the daemon gives to that session alone and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool of sessions from before the status line, see "Agent status") records the agent's end-of-turn verdict.
+Same bearer auth, but these also accept a session's **agent token** (`<data_dir>/run/<session>.token`, see Auth), which the daemon gives to that session alone and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool of sessions from before the status line, see "Agent status") records the agent's end-of-turn verdict. `POST /internal/report` (`report` tool, `docs/report.md`) adds to or updates the task's report.
 
 ### `POST /internal/permissions`  -- long-poll from `orochi mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orochi__approve`):
@@ -807,6 +807,10 @@ The hook command installed by the Claude adapter is `orochi snapshot --task <id>
 ## M2: line comments
 
 See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), the steering-message format and the `comment_*` WebSocket events.
+
+## Task report
+
+See `docs/report.md` for the task report (`/api/tasks/:id/report*`, the `report_item` WebSocket event and `POST /internal/report`, the `report` tool).
 
 ## M3: PR inbox
 

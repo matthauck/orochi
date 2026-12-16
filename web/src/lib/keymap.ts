@@ -7,14 +7,14 @@ export interface Binding {
   /**
    * Optional context. A scoped binding is only live while its scope is in the active scope list passed to
    * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
-   * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane), `terminal` (Terminal tab in the pane),
+   * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane), `terminal` (Terminal tab in the pane), `report` (Report tab in the pane),
    * `select` (line-select mode), `comment` (a comment card has DOM focus), `pr` (a pull request is open in the pane),
    * `files` (a PR's Files changed tab), `tree` (the diff file tree has keyboard focus), `find` (the in-app find bar is open), `repos` (the Repos page is open).
    */
   scope?: Scope;
 }
 
-export type Scope = 'list' | 'pane' | 'diff' | 'terminal' | 'select' | 'comment' | 'pr' | 'files' | 'tree' | 'find' | 'repos';
+export type Scope = 'list' | 'pane' | 'diff' | 'terminal' | 'report' | 'select' | 'comment' | 'pr' | 'files' | 'tree' | 'find' | 'repos';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -51,6 +51,21 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: '2', command: 'tab.diff' },
   { keys: '3', command: 'tab.terminal' },
   { keys: '4', command: 'task.tab.pr' },
+  { keys: '5', command: 'tab.report' },
+  // On the Report tab: move between items, open one, answer it (docs/report.md).
+  { keys: 'j', command: 'report.next', scope: 'report' },
+  { keys: 'k', command: 'report.prev', scope: 'report' },
+  { keys: 'down', command: 'report.next', scope: 'report' },
+  { keys: 'up', command: 'report.prev', scope: 'report' },
+  { keys: 'enter', command: 'report.toggle', scope: 'report' },
+  { keys: 'a', command: 'report.accept', scope: 'report' },
+  { keys: 'f', command: 'report.fix', scope: 'report' },
+  { keys: 'd', command: 'report.decline', scope: 'report' },
+  { keys: 'c', command: 'report.change', scope: 'report' },
+  { keys: 't', command: 'report.task', scope: 'report' },
+  { keys: 'o', command: 'report.open', scope: 'report' },
+  { keys: 'u', command: 'report.undo', scope: 'report' },
+  { keys: 'ctrl-enter', command: 'report.send', scope: 'report' },
   // On the Terminal tab (keyboard outside the terminal, after Esc Esc): give it the keyboard again.
   { keys: 'i', command: 'terminal.focus', scope: 'terminal' },
   { keys: 'enter', command: 'terminal.focus', scope: 'terminal' },

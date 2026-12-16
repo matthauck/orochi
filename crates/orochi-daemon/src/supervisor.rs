@@ -872,7 +872,7 @@ impl AppState {
         // Hints kept for this task that a subtask stopped go in front of the message, shown as
         // a notice of their own ([`crate::parent_hint`]).
         let mut agent_text = text.clone();
-        if let Some(hints) = self.take_parent_hints(task_id).await {
+        if let Some((hints, notice)) = self.take_parent_hints(task_id).await {
             match self
                 .store
                 .append_transcript(
@@ -885,7 +885,7 @@ impl AppState {
                         steered: false,
                         attachments: Vec::new(),
                         pasted: Vec::new(),
-                        notice: Some(orochi_core::Notice::SubtaskStopped),
+                        notice: Some(notice),
                         from_task: None,
                         deliver_at: None,
                     },

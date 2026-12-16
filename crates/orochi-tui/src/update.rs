@@ -741,6 +741,8 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             }
         }
         Event::RepoRemoved { repo_id } => m.repos.retain(|r| r.id != repo_id),
+        // The task report is a web client view for now (docs/report.md).
+        Event::ReportItem { .. } => {}
         Event::PrUpdated { pr } => {
             let k = pr_key(&pr);
             match m.prs.iter_mut().find(|p| pr_key(p) == k) {

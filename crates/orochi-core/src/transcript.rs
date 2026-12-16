@@ -89,6 +89,8 @@ pub enum Notice {
     StopHookBlocked,
     /// A task grouped under this one ended a turn: a one-line hint for its parent's agent.
     SubtaskStopped,
+    /// A task grouped under this one shared report items with it (docs/report.md).
+    SubtaskShared,
 }
 
 impl Notice {
@@ -101,6 +103,7 @@ impl Notice {
             Notice::StatusLineMissing => "orochi asked the agent for its status line",
             Notice::StopHookBlocked => "A Stop hook of the repo asked the agent to continue",
             Notice::SubtaskStopped => "A subtask stopped: told the agent",
+            Notice::SubtaskShared => "A subtask shared report items: told the agent",
             Notice::RestartStoppedWork => {
                 "orochi restarted: told the agent which subagents / background jobs it stopped"
             }

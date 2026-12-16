@@ -114,6 +114,11 @@ pub enum Event {
         message_text: String,
         queued: bool,
     },
+    /// An item of a task's report was created or changed (docs/report.md). Clients upsert by
+    /// `id`.
+    ReportItem {
+        item: crate::ReportItem,
+    },
     /// M3 (docs/api-m3.md): a mirrored PR changed. Clients upsert by (forge, owner, repo, number).
     PrUpdated {
         pr: crate::pr::PrView,

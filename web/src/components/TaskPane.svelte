@@ -2,7 +2,7 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
-  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, openAgent, prLabel, setTab, store, terminalAllowed, toast, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, openAgent, prLabel, reportFor, setTab, store, terminalAllowed, toast, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
@@ -12,6 +12,8 @@
   import SubagentView from './SubagentView.svelte';
   import DiffView from './DiffView.svelte';
   import TerminalView from './TerminalView.svelte';
+  import ReportView from './ReportView.svelte';
+  import { heldCount, pendingCount as reportPendingCount } from '../lib/report';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
   import RelatedBranches from './RelatedBranches.svelte';
@@ -30,6 +32,9 @@
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
   const linkedPr = $derived(task ? prForTask(task.id) : null);
+  const report = $derived(task ? reportFor(task.id) : []);
+  const reportHeld = $derived(heldCount(report));
+  const reportPending = $derived(reportPendingCount(report));
   // Copy the branch name; the icon turns into a check for a moment.
   let copiedBranch = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -107,6 +112,8 @@
     ['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'],
     ...(task && terminalAllowed() ? [['terminal', 'Terminal', '3'] as const] : []),
     ...(linkedPr || ui.tab === 'pr' ? [['pr', 'PR', '4'] as const] : []),
+    // The Report tab once the agent has recorded something (or while it is open).
+    ...(report.length || ui.tab === 'report' ? [['report', 'Report', '5'] as const] : []),
   ] as const);
   // Every pending prompt of this task is an AskUserQuestion: say "Has a question", not "Needs approval".
   const onlyQuestions = $derived.by(() => {
@@ -253,7 +260,7 @@
     <div class="tabs" role="tablist">
       {#each tabs as [id, label, key]}
         <button role="tab" aria-selected={ui.tab === id} class="ghost" class:active={ui.tab === id} onclick={() => setTab(id)}>
-          {label}{#if id === 'diff' && pendingCount > 0} <span class="badge" title="{pendingCount} pending comment{pendingCount === 1 ? '' : 's'}">{pendingCount}</span>{/if} <kbd>{key}</kbd>
+          {label}{#if id === 'diff' && pendingCount > 0} <span class="badge" title="{pendingCount} pending comment{pendingCount === 1 ? '' : 's'}">{pendingCount}</span>{/if}{#if id === 'report' && reportPending > 0} <span class="badge send" title="{reportPending} response{reportPending === 1 ? '' : 's'} not sent yet">{reportPending}</span>{:else if id === 'report' && reportHeld > 0} <span class="badge held" title="{reportHeld} item{reportHeld === 1 ? '' : 's'} want your view">{reportHeld}</span>{/if} <kbd>{key}</kbd>
         </button>
       {/each}
     </div>
@@ -270,6 +277,8 @@
         {:else}
           {#key task.id}<DiffView {task} />{/key}
         {/if}
+      {:else if ui.tab === 'report'}
+        {#key task.id}<div class="reportWrap"><ReportView {task} /></div>{/key}
       {:else if ui.tab === 'terminal'}
         {#if !terminalAllowed()}
           <div class="state">{task.done_at ? 'This task is finished; its terminal was closed.' : 'The terminal is not available to this client.'}</div>
@@ -380,6 +389,8 @@
   .badge { background: var(--warn-soft); color: var(--warn); border-radius: var(--r-pill); padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
   .head:not(.tall) { border-bottom: 1px solid var(--border); }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .badge.send { background: var(--accent-soft); color: var(--accent); }
+  .reportWrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .withTodos { position: relative; flex: 1; min-height: 0; display: flex; }
   .withTodos > :global(:first-child) { flex: 1; min-width: 0; }
   .state { padding: var(--sp-5); color: var(--fg-dim); }
