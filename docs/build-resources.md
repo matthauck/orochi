@@ -133,21 +133,21 @@ If every session's environment names a pool of N tokens, a cargo build that runs
 
 ### Leaked tokens and the broker
 
-A client killed mid-build never returns the tokens it holds, and agents interrupt builds often. With one global pipe, every interrupted build would shrink the pool for good. So the daemon does not hand out one global pipe. It runs a **broker**:
+A client killed mid-build never returns the tokens it holds, and agents interrupt builds often. With one global pipe, every interrupted build would shrink the pool for good. So the daemon does not hand out one global pipe. It runs a **broker** (`crates/orochi-daemon/src/jobserver.rs`):
 
-- Each session gets its own named pipe, `<data_dir>/jobserver/<session>.fifo`, advertised in that session's `MAKEFLAGS`.
-- The daemon holds the global budget of N tokens. It keeps a small reserve (one token) in each session's pipe and refills a pipe when a client takes its tokens, while the budget allows.
-- Tokens in a pipe are free; tokens granted minus tokens in the pipe are held. Periodically, the daemon reads back unused tokens from pipes that have had no takers, so idle sessions do not tie up capacity.
-- When a session ends, every token granted to it returns to the budget, whether or not its clients returned them.
-
-This keeps sharing work-conserving (tokens flow to the sessions that take them) and bounds a leak to the life of one session.
+- Each task gets its own named pipe, `<data_dir>/jobserver/<task>.fifo`, advertised in the `MAKEFLAGS` of its agent sessions, `!` commands and terminal. The daemon keeps both ends open, so clients never see end-of-file.
+- The pipe holds the tokens; the daemon only counts. It sees the free tokens in each pipe (`FIONREAD`, on a read-only descriptor, the only kind macOS answers it on) and knows how many it put in; the difference is held by clients. It looks every 20 ms.
+- Each pipe keeps one free token, its reserve, outside the budget, so a build that starts never waits for the broker. A pipe its clients drained is hungry and gets tokens from the budget: up to an even share among the busy tasks, then whatever is left (work-conserving). Tokens left sitting in a pipe for 100 ms are read back down to the reserve. When the budget is spent and a hungry task is below its share, free tokens are read back from tasks above theirs, so a late build wins back its share as the first one's jobs end.
+- **Leaks:** when a task's pipe has had tokens out and no activity for 2 s, the daemon checks whether any other process has the pipe open (`/proc/*/fd` on Linux, `lsof` on macOS; about 0.2 s with 700 processes). If none does, the held tokens are written off. While it stays open (a long link step) the checks back off up to 16 s. The quick first check matters: an agent usually reruns a killed build within seconds, and once the new build has the pipe open its tokens cannot be told apart from the dead build's.
+- When a task is archived or deleted its pipe goes, and every token granted to it returns to the budget.
 
 ### Details
 
-- **Budget:** N = the number of cores by default (`[jobserver] tokens`). Each top-level client also runs its implicit job, so the real ceiling is N plus the number of concurrent top-level builds; with a handful of tasks this overshoot is small.
-- **Environment:** the daemon sets `MAKEFLAGS` (and `CARGO_MAKEFLAGS`) in agent sessions, `!` commands and the task terminal. A user's own `MAKEFLAGS` with `-j` or a jobserver wins, so nothing changes for a session that sets its own.
+- **Budget:** `[jobserver] tokens`, the number of cores by default. A build that runs alone gets its implicit job, its pipe's reserve and the shared budget of `tokens - 2`: `tokens` jobs in all. Each further concurrent build adds its implicit job and reserve, so the ceiling is `tokens - 2` plus two per building task; with a handful of tasks this overshoot is small, and part 4 covers memory.
+- **Environment:** the daemon sets `MAKEFLAGS=--jobserver-auth=fifo:<path>` and `CARGO_MAKEFLAGS` (the same) in agent sessions, `!` commands and the task terminal, keeping the user's other `MAKEFLAGS` flags. It adds no `-j`: macOS's make 3.81 does not know the jobserver and reads a bare `-j` as unlimited, while without one it runs serially as before. A user's own `MAKEFLAGS` with `-j`, `--jobs` or a jobserver wins, so nothing changes for a session that sets its own.
 - **Bazel:** Bazel does not speak the jobserver protocol; part 1 covers it.
-- **Compatibility:** the fifo style needs make 4.4+. macOS ships make 3.81, which ignores the jobserver (it is not a client at all); cargo and ninja 1.13 are unaffected. A make that predates 4.4 and sees a fifo-style `MAKEFLAGS` may warn; the daemon can omit the variable for a session whose repo opts out (`[jobserver] enabled = false` in `.orochi/repo.toml`).
+- **Compatibility:** the fifo style needs make 4.4+; older makes ignore it. cargo (measured: at most two rustc with one token, its implicit job plus the token) and ninja 1.13+ join. A repo opts out with `[jobserver] enabled = false` in `.orochi/repo.toml`, e.g. for a tool that misreads the variable. sccache started inside a fifo-jobserver build can hang (sccache issue #2145); start its server first.
+- **Restarts:** pipes survive a daemon restart, and tokens returned to them afterwards count as granted again.
 
 ## Part 3: Per-session cgroups (Linux)
 

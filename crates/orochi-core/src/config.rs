@@ -124,6 +124,8 @@ pub struct Config {
     pub ssh_agent: Option<SshAgentConfig>,
     /// The shared Bazel pool (`[bazel]`).
     pub bazel: crate::bazel_pool::BazelConfig,
+    /// The jobserver shared by all tasks' builds (`[jobserver]`).
+    pub jobserver: crate::jobserver::JobserverConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -572,6 +574,7 @@ impl Default for Config {
             env: EnvConfig::default(),
             ssh_agent: None,
             bazel: crate::bazel_pool::BazelConfig::default(),
+            jobserver: crate::jobserver::JobserverConfig::default(),
             source_dir: None,
             source_path: None,
         }
@@ -702,6 +705,14 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # store_max_gb = 20
 # server_idle_secs = 300
 # server_heap = "4g"
+
+## ---- Shared jobserver (docs/build-resources.md) ----
+## cargo, make 4.4+ and ninja 1.13+ in every task take job tokens from one pool: one build alone
+## uses every core, several split them. A repo opts out with `[jobserver] enabled = false` in
+## .orochi/repo.toml.
+# [jobserver]
+# enabled = true
+# tokens = 0              # jobs at once across tasks; 0 = the number of cores
 
 ## ---- orochi's ssh agent for agent sessions (off until you uncomment this) ----
 ## Agents get their own SSH_AUTH_SOCK, served by the daemon with this key, so `git push` works

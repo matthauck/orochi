@@ -43,7 +43,7 @@ pub use repo::{
     checked_out_branches, cleanup_partial, current_branch, detect_default_branch, discover,
     ensure_pool, ensure_pool_with_progress, is_complete_layout, list_slots, parse_progress_line,
     plan_repo, plan_repo_flat, upstream_branch, worktree_heads, CloneProgress, CloneStep, Hooks,
-    RepoBazel, RepoConfig, RepoInfo, RepoLayout, SlotInfo, REFSPEC,
+    RepoBazel, RepoConfig, RepoInfo, RepoJobserver, RepoLayout, SlotInfo, REFSPEC,
 };
 pub use slot::{
     base_branch_exists, base_branches, fetch, fetch_pr_head, is_untrusted_checkout, live_base,

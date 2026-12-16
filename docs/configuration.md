@@ -243,6 +243,27 @@ server_heap = "4g"        # heap cap per Bazel server (startup --host_jvm_args=-
 
 Changing `[bazel]` applies on `orochi config reload`: the executor restarts with the new settings when a task next needs it.
 
+## Jobserver (`[jobserver]`)
+
+cargo (and the rustc it runs), make 4.4+ and ninja 1.13+ cap their parallel jobs with a GNU make jobserver they inherit through `MAKEFLAGS`. orochi gives every task one, backed by a single budget for the host: a build that runs alone uses every core, several running at once split them, and none of them overload the machine the way each build's default of "one job per core" does. Design: `docs/build-resources.md`, part 2.
+
+Agent sessions, `!` commands and the terminal of each task get `MAKEFLAGS` and `CARGO_MAKEFLAGS` set to `--jobserver-auth=fifo:<data_dir>/jobserver/<task>.fifo` (the user's other `MAKEFLAGS` flags are kept). A `MAKEFLAGS` of your own that sets `-j`, `--jobs` or a jobserver wins. Tokens a killed build held are written off once nothing has its pipe open.
+
+```toml
+[jobserver]
+enabled = true            # false: no MAKEFLAGS from orochi
+tokens = 0                # jobs at once across all tasks; 0 = the number of cores
+```
+
+A repo opts out in `<repo>/.orochi/repo.toml`:
+
+```toml
+[jobserver]
+enabled = false
+```
+
+`tokens` applies on `orochi config reload`; `enabled` applies to sessions started after it. Notes: macOS's `/usr/bin/make` (3.81) ignores the jobserver and runs serially as without it; an `sccache` server first started inside such a build can hang, so start it beforehand (`sccache --start-server`).
+
 ## Environment of agent sessions
 
 Agent sessions and `!` commands start from your login-shell environment, as if launched from your terminal, even when the daemon runs under launchd/systemd or was started from a non-login shell: `PATH` additions, version-manager shims and variables exported in your rc files all apply. The daemon runs `$SHELL -l -i -c` (or `/bin/sh`) once at startup in the background, with no terminal, stdin closed and a 10 s limit, and captures its `env -0` output between unique markers, so anything your rc files print is ignored. Terminal- and session-specific variables are dropped (`PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM`, `TERM_SESSION_ID`, `TERM_PROGRAM*`, `COLORTERM`, `TMUX`, `PS1`, `ITERM_*`, `VSCODE_*`, ...). orochi's own variables (`OROCHI_TASK_ID`, `OROCHI_SESSION_ID`, ...) are layered on top. The task terminal gets the same environment minus the session variables; to keep rc files from overriding what orochi set (such as `[ssh_agent]`'s `SSH_AUTH_SOCK`), skip that part when `OROCHI_TASK_ID` is set. The result is cached: it is resolved again on config reload, and when older than 10 minutes, in the background at the next spawn (that spawn uses the cached value). Only the first spawn after startup waits for it, at most 10 s. If resolving fails (timeout, the shell does not print its environment) the daemon logs a warning and uses its own environment, retrying after 10 minutes. `claude-tmux` sessions get the variables via `tmux new-session -e` on top of the tmux server's environment.

@@ -67,6 +67,7 @@ impl AppState {
             self.publish(Event::InboxChanged);
         }
         self.close_ssh_agent(id);
+        self.close_jobserver(id);
         let view = self.store.get_task_view(id).await?;
         self.publish(Event::TaskUpdated { task: view.clone() });
         Ok(view)
@@ -262,6 +263,7 @@ impl AppState {
         self.store.delete_task_rows(id).await?;
         self.delete_task_attachments(id).await;
         self.close_ssh_agent(id);
+        self.close_jobserver(id);
         self.audit(
             "task_deleted",
             Some(id.as_str()),

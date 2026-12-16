@@ -31,6 +31,7 @@ pub mod drain_hook;
 pub mod error;
 pub mod forge;
 mod host_guard;
+mod jobserver;
 pub mod keyring;
 mod limit_resume;
 pub mod mcp;
