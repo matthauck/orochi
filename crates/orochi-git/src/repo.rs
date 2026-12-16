@@ -28,6 +28,9 @@ pub struct RepoConfig {
     /// `[bazel]`: whether this repo's tasks use the shared Bazel pool.
     #[serde(skip_serializing_if = "RepoBazel::is_default")]
     pub bazel: RepoBazel,
+    /// `[jobserver]`: whether this repo's tasks join the shared jobserver.
+    #[serde(skip_serializing_if = "RepoJobserver::is_default")]
+    pub jobserver: RepoJobserver,
 }
 
 /// `.orochi/repo.toml` `[bazel]`.
@@ -39,6 +42,26 @@ pub struct RepoBazel {
 }
 
 impl RepoBazel {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `.orochi/repo.toml` `[jobserver]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoJobserver {
+    /// Join the shared jobserver (`[jobserver]` in config.toml). On unless set to false.
+    pub enabled: bool,
+}
+
+impl Default for RepoJobserver {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl RepoJobserver {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -63,6 +86,7 @@ impl Default for RepoConfig {
             clean_exclude: vec!["target".into(), "node_modules".into()],
             hooks: Hooks::default(),
             bazel: RepoBazel::default(),
+            jobserver: RepoJobserver::default(),
         }
     }
 }

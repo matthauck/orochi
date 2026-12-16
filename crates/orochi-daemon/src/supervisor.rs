@@ -3350,6 +3350,8 @@ impl AppState {
         // The shared Bazel pool: its shim first on `PATH` and the rc it passes, in repos that
         // enable it ([`crate::bazel_pool`]).
         env.extend(self.bazel_env(repo, base).await);
+        // The shared jobserver: `MAKEFLAGS` naming the task's pipe ([`crate::jobserver`]).
+        env.extend(self.jobserver_env(task, repo, base));
         env
     }
 }

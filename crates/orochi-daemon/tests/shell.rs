@@ -548,6 +548,10 @@ while True:
 
 /// Turn the shared Bazel pool on for `repo` in its `.orochi/repo.toml`.
 async fn enable_pool(e: &Env, repo: &str) {
+    append_repo_toml(e, repo, "\n[bazel]\npool = true\n").await;
+}
+
+async fn append_repo_toml(e: &Env, repo: &str, extra: &str) {
     let (_, list) = e.get("/api/repos").await;
     let root = list
         .as_array()
@@ -560,7 +564,7 @@ async fn enable_pool(e: &Env, repo: &str) {
         .to_string();
     let path = Path::new(&root).join(".orochi/repo.toml");
     let mut toml = std::fs::read_to_string(&path).unwrap();
-    toml.push_str("\n[bazel]\npool = true\n");
+    toml.push_str(extra);
     std::fs::write(&path, toml).unwrap();
 }
 
@@ -732,4 +736,60 @@ async fn bazel_pool_starts_the_real_nativelink() {
         );
     }
     e.state.shutdown_all().await;
+}
+
+/// Takes every jobserver token it can get for a second, prints how many, and exits without
+/// giving them back (a killed build).
+const TAKE_TOKENS: &str = r#"python3 -I -c '
+import os, re, time
+flags = os.environ["MAKEFLAGS"]
+assert os.environ["CARGO_MAKEFLAGS"] == flags and " -j" not in " " + flags, flags
+fd = os.open(re.search(r"fifo:(\S+)", flags).group(1), os.O_RDONLY | os.O_NONBLOCK)
+got, end = 0, time.time() + 1
+while time.time() < end:
+    try:
+        got += len(os.read(fd, 64))
+    except BlockingIOError:
+        time.sleep(0.01)
+print("tokens", got)
+'"#;
+
+#[tokio::test]
+async fn jobserver_shares_tokens_and_writes_off_those_of_dead_builds() {
+    let e = setup(|c| c.jobserver.tokens = 4).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let take = || async {
+        let r = e.run(&tid, TAKE_TOKENS).await;
+        let done = e
+            .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(20))
+            .await;
+        done["output"].as_str().unwrap().to_string()
+    };
+    // 4 jobs: the build's own job, the pipe's reserve and a budget of 2.
+    assert_eq!(take().await, "tokens 3\n");
+    // That build exited holding all 3. Once nobody has the pipe open they are written off
+    // (as are those of any attempt here that came too early).
+    let start = Instant::now();
+    loop {
+        let out = take().await;
+        if out == "tokens 3\n" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "never written off: {out}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    let fifo = e._tmp.path().join(format!("data/jobserver/{tid}.fifo"));
+    assert!(fifo.exists());
+    // A repo can opt out.
+    append_repo_toml(&e, &repo, "\n[jobserver]\nenabled = false\n").await;
+    let r = e.run(&tid, "echo flags=${MAKEFLAGS:-unset}").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    assert_eq!(done["output"], "flags=unset\n", "{done}");
 }
