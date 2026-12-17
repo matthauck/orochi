@@ -35,6 +35,16 @@ pub async fn resolve_commit_sha(dir: &Path, sha: &str) -> Result<Option<String>>
     Ok(Some(run(dir, &args).await?))
 }
 
+/// The commit `refname` points at in `dir`, `None` when there is no such ref.
+pub async fn ref_commit(dir: &Path, refname: &str) -> Result<Option<String>> {
+    let spec = format!("{refname}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
+    if !succeeds(dir, &args).await? {
+        return Ok(None);
+    }
+    Ok(Some(run(dir, &args).await?))
+}
+
 /// The commit `HEAD` points at in `dir`.
 pub async fn head_commit(dir: &Path) -> Result<String> {
     run(dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await
