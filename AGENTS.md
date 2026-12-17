@@ -40,7 +40,7 @@ cargo fmt --all
 cd web && npm run check && npm test && npm run build   # when web/ changed
 ```
 
-CI (`.github/workflows`) runs all of these on every PR; the `Service` and `Web` jobs must be green to merge. CodeQL also runs and must finish before GitHub lets a PR merge, but it is slow (the Swift analysis can take half an hour). After pushing a PR branch, call the orochi `ci_status` tool with `expect_checks: ["Service", "Web"]` so it does not wait for CodeQL. When you are to merge, turn on auto-merge (squash, delete the branch) once those two pass: GitHub merges it when CodeQL is done, and you need not wait. Auto-merge does not test the PR again against a newer `main`, so when PRs in flight touch the same code, let the first land and rebase the next onto it before turning auto-merge on for it. If a check fails, fix it on the branch and push again, even when the failure looks unrelated, since `main` stays red for everyone until someone does.
+CI (`.github/workflows`) runs all of these on every PR; the `Service` and `Web` jobs must be green to merge. After pushing a PR branch, call the orochi `ci_status` tool with `sha`, `wait_secs` and `expect_checks: ["Service", "Web"]`. When you are to merge, squash-merge and delete the branch once those two pass. Merging does not test the PR again against a newer `main`, so when PRs in flight touch the same code, let the first land and rebase the next onto it before merging it. If a check fails, fix it on the branch and push again, even when the failure looks unrelated, since `main` stays red for everyone until someone does.
 
 ## Hard rule: live GitHub
 
