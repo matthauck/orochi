@@ -928,7 +928,7 @@ export interface RuleView {
   last_fired_at: string | null;
 }
 /** `GET /api/config/pr_commands` (docs/api.md). */
-export type PrCommandKey = 'review' | 're_review' | 'respond' | 'ci_finished';
+export type PrCommandKey = 'review' | 're_review' | 'respond' | 'ci_finished' | 'conflicts';
 export type PrCommands = Record<PrCommandKey, string> & {
   defaults: Record<PrCommandKey, string>;
   /** The config file a save edits; null when the daemon has none. */

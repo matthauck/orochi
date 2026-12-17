@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-pub const EVENT_NAMES: [&str; 7] = [
+pub const EVENT_NAMES: [&str; 8] = [
     "ReviewRequested",
     "ReviewSubmitted",
     "CommentAdded",
@@ -17,6 +17,7 @@ pub const EVENT_NAMES: [&str; 7] = [
     "PushedToPr",
     "PrMerged",
     "PrClosed",
+    "MergeConflict",
 ];
 
 /// Variables available in prompt templates (`{{name}}`).
@@ -585,7 +586,8 @@ pub fn template_vars(
         "event.head_sha",
         match ev {
             ForgeEvent::PushedToPr { head_sha, .. }
-            | ForgeEvent::ChecksCompleted { head_sha, .. } => head_sha.clone(),
+            | ForgeEvent::ChecksCompleted { head_sha, .. }
+            | ForgeEvent::MergeConflict { head_sha, .. } => head_sha.clone(),
             _ => d.head_sha.clone(),
         },
     );
@@ -713,6 +715,8 @@ pub const BUILTIN_RESPOND: &str = "respond to reviews on my PRs";
 pub const BUILTIN_RE_REVIEW: &str = "re-review after new pushes";
 /// Name of the built-in "resume after CI finishes" rule.
 pub const BUILTIN_CI_FINISHED: &str = "resume after CI finishes";
+/// Name of the built-in "resolve merge conflicts" rule.
+pub const BUILTIN_CONFLICTS: &str = "resolve merge conflicts";
 
 /// Rules implied by `[pr_commands]`, placed after the file's rules. A file rule with the same
 /// name replaces a built-in one; an empty command leaves it out.
@@ -799,6 +803,20 @@ pub fn builtin_rules(
             },
             serde_json::json!({"role": "author", "agent_status": "waiting"}),
             &cmds.ci_finished,
+            TaskKind::Work,
+            false,
+        ));
+    }
+    if !cmds.conflicts.trim().is_empty() {
+        out.push(mk(
+            BUILTIN_CONFLICTS,
+            "MergeConflict",
+            Matchers {
+                role: any(&["author"]),
+                ..Default::default()
+            },
+            serde_json::json!({"role": "author"}),
+            &cmds.conflicts,
             TaskKind::Work,
             false,
         ));

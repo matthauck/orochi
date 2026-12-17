@@ -357,6 +357,7 @@ fn is_attention_event(role: PrRole, ev: &ForgeEvent) -> bool {
             role == PrRole::Author && *conclusion == ChecksConclusion::Failure
         }
         ForgeEvent::PushedToPr { .. } => role != PrRole::Author,
+        ForgeEvent::MergeConflict { .. } => role == PrRole::Author,
         ForgeEvent::PrMerged { .. } | ForgeEvent::PrClosed { .. } => false,
     }
 }
@@ -1532,6 +1533,15 @@ impl AppState {
                     });
                 }
                 if suppress_notify || time_snoozed {
+                    continue;
+                }
+                // A conflict on my PR goes to its work session (built-in rule "resolve merge
+                // conflicts"); don't also announce the PR as newly needing me.
+                if matches!(ev, ForgeEvent::MergeConflict { .. })
+                    && role == PrRole::Author
+                    && self.event_wakes_session(&key, ev).await
+                {
+                    announced.insert(key.clone());
                     continue;
                 }
                 if let (Some(hub), Some(c)) = (&hub, candidates_for(ev, d, role, &key)) {

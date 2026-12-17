@@ -770,6 +770,104 @@ async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
     .await;
 }
 
+/// A merge conflict on my PR goes to the PR's work session as a message, not to me as a desktop
+/// notification ("Your PR needs you").
+#[tokio::test]
+async fn builtin_conflicts_pings_the_work_session_instead_of_notifying() {
+    use orochi_daemon::notify::{HubConfig, NotifyHub, RecordingNotifier};
+    let cmds = PrCommandsConfig {
+        debounce_secs: 0,
+        ..slash_cmds()
+    };
+    let e = setup_with("", cmds).await;
+    let (_, rules) = e.get("/api/rules").await;
+    let rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "resolve merge conflicts")
+        .unwrap();
+    assert_eq!(rule["builtin"], true);
+    assert_eq!(rule["on"], "MergeConflict");
+    assert_eq!(rule["when"]["role"], "author");
+    assert_eq!(rule["do"]["wake_task"]["kind"], "work");
+    assert_eq!(rule["do"]["wake_task"]["start_if_missing"], false);
+
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let patch = orochi_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    e.state
+        .store
+        .update_task(&tid.as_str().into(), &patch)
+        .await
+        .unwrap();
+
+    let key = PrRef::new("origin", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.mergeable = Some(true);
+    e.forge.set_pr(pr);
+    let mut t = Value::Null;
+    for _ in 0..40 {
+        e.poll().await;
+        t = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if t["pr_number"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(t["pr_number"], 1, "{t}");
+
+    let rec = RecordingNotifier::new();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(20),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    e.forge.update_pr(&key, |d| {
+        d.mergeable = Some(false);
+        d.mergeable_state = Some("dirty".into());
+        d.updated_at = Utc::now() + chrono::Duration::seconds(5);
+    });
+    e.poll().await;
+    wait_for("conflict firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["rule"], "resolve merge conflicts");
+    assert_eq!(f[0]["outcome"], "fired", "{f:?}");
+    assert_eq!(f[0]["task_id"], tid.as_str());
+    wait_for("conflict message", || async {
+        user_messages(&e, &tid)
+            .await
+            .iter()
+            .any(|m| m == &format!("This PR has merge conflicts with its base branch: {PR_URL}"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rec.sent().is_empty(), "no desktop push: {:?}", rec.sent());
+}
+
 #[tokio::test]
 async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     let cmds = PrCommandsConfig {
@@ -789,7 +887,8 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
         [
             "respond to reviews on my PRs",
             "re-review after new pushes",
-            "resume after CI finishes"
+            "resume after CI finishes",
+            "resolve merge conflicts"
         ]
     );
     assert_eq!(rules[0]["builtin"], true);

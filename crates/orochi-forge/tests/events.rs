@@ -195,3 +195,38 @@ fn event_names_match_rule_vocabulary() {
     let j = serde_json::to_value(ForgeEvent::PrClosed { pr }).unwrap();
     assert_eq!(j["type"], "pr_closed");
 }
+
+#[test]
+fn merge_conflict_fires_when_an_open_pr_starts_conflicting() {
+    let mut prev = base();
+    prev.mergeable = Some(true);
+    let mut next = base();
+    next.mergeable = Some(false);
+    next.mergeable_state = Some("dirty".into());
+    assert_eq!(
+        diff_to_events(Some(&prev), &next, "me"),
+        vec![ForgeEvent::MergeConflict {
+            pr: next.pr.clone(),
+            head_sha: "sha1".into(),
+        }]
+    );
+    // Still conflicting, or GitHub still computing: no repeat.
+    assert!(diff_to_events(Some(&next), &next, "me").is_empty());
+    let mut unknown = base();
+    unknown.mergeable = None;
+    assert!(diff_to_events(Some(&next), &unknown, "me").is_empty());
+    // First sight never fires it; neither does a closed PR.
+    assert!(diff_to_events(None, &next, "me").is_empty());
+    let mut closed = next.clone();
+    closed.state = PrState::Closed;
+    assert_eq!(
+        diff_to_events(Some(&prev), &closed, "me"),
+        vec![ForgeEvent::PrClosed {
+            pr: next.pr.clone()
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&diff_to_events(Some(&prev), &next, "me")[0]).unwrap()["type"],
+        "merge_conflict"
+    );
+}

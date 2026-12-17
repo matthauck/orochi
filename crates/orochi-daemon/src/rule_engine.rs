@@ -309,8 +309,33 @@ impl AppState {
             Some(Action::WakeTask { kind, .. }) => *kind,
             _ => None,
         };
-        let (task, _) = self.find_wake_target(n, kind).await.ok()??;
+        let (task, _) = self.find_wake_target(&n.key, kind).await.ok()??;
         self.store.get_task_view(&task.id).await.ok()?.agent_status
+    }
+
+    /// Whether `ev` will reach an agent session instead of me: an enabled, valid rule on that
+    /// event wakes (never starts) a work task, and the PR has such a task open. Used to keep a
+    /// merge conflict from also raising a desktop notification while the built-in rule pings
+    /// the PR's session.
+    pub(crate) async fn event_wakes_session(&self, key: &PrKey, ev: &ForgeEvent) -> bool {
+        let set = self.rule_set();
+        let overrides = self.store.rule_overrides().await.unwrap_or_default();
+        let name = ev.name();
+        let wakes = set.rules.iter().any(|r| {
+            r.on == name
+                && r.error.is_none()
+                && overrides.get(&r.name).copied().unwrap_or(r.file_enabled)
+                && matches!(
+                    &r.action,
+                    Some(Action::WakeTask { kind, .. })
+                        if kind_matches(*kind, TaskKind::Work)
+                )
+        });
+        wakes
+            && matches!(
+                self.find_wake_target(key, Some(TaskKind::Work)).await,
+                Ok(Some((t, _))) if t.archived_at.is_none()
+            )
     }
 
     /// The open task `wake_task` messages: the PR's newest open task of the wanted kind, else
@@ -320,10 +345,10 @@ impl AppState {
     /// fallback. Read-only.
     async fn find_wake_target(
         &self,
-        n: &ForgeNote,
+        key: &PrKey,
         kind: Option<TaskKind>,
     ) -> ApiResult<Option<(Task, bool)>> {
-        let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
+        let view = self.pr_view(self.store.get_pr(key).await?).await?;
         let mut tasks = Vec::new();
         for id in &view.task_ids {
             if let Ok(t) = self.store.get_task(id).await {
@@ -337,7 +362,7 @@ impl AppState {
             return Ok(Some((t, false)));
         }
         if !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
-            if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
+            if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(key).await) {
                 let open = self
                     .branch_tasks(&row, rid)
                     .await?
@@ -598,7 +623,7 @@ impl AppState {
                 let mut found = None;
                 // The agent may have opened the PR itself: the fallback is the open task working
                 // on the PR's head branch.
-                if let Some((t, from_branch)) = self.find_wake_target(n, *kind).await? {
+                if let Some((t, from_branch)) = self.find_wake_target(&n.key, *kind).await? {
                     if from_branch {
                         if t.pr_number.is_none() {
                             let patch = orochi_store::TaskPatch {

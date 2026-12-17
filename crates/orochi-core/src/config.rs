@@ -272,6 +272,10 @@ pub struct PrCommandsConfig {
     /// a PR I authored finish, if that task's last `orochi-status` was `waiting`. Never starts a
     /// task by itself.
     pub ci_finished: String,
+    /// Built-in rule "resolve merge conflicts": sent to the PR's work task when a PR I authored
+    /// starts conflicting with its base. Never starts a task by itself; while it applies, the
+    /// conflict is not also a desktop notification.
+    pub conflicts: String,
     /// Quiet period before a built-in rule acts: a burst of reviews or pushes on one PR becomes
     /// one message. A steady stream fires at the latest 4 × this after the first event.
     pub debounce_secs: u64,
@@ -285,6 +289,7 @@ impl Default for PrCommandsConfig {
             respond: "Triage review feedback on this PR".into(),
             re_review: "Re-review this PR".into(),
             ci_finished: "CI finished on this PR".into(),
+            conflicts: "This PR has merge conflicts with its base branch".into(),
             debounce_secs: 30,
         }
     }
@@ -301,6 +306,7 @@ impl PrCommandsConfig {
             respond: String::new(),
             re_review: String::new(),
             ci_finished: String::new(),
+            conflicts: String::new(),
             debounce_secs: 0,
         }
     }
@@ -676,12 +682,15 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## review: what "Start review" sends ("" = the default). respond: sent to your PR's work
 ## session (if one is open here) when someone reviews your PR. re_review: sent to your open review session when the
 ## PR gets new commits. ci_finished: sent to your PR's work session when CI finishes, if the
-## agent said it was waiting (orochi-status: waiting). Also editable in Settings.
+## agent said it was waiting (orochi-status: waiting). conflicts: sent to your PR's work
+## session when the PR starts conflicting with its base (instead of a notification). Also
+## editable in Settings.
 # [pr_commands]
 # review = "Review this PR"
 # respond = "Triage review feedback on this PR"
 # re_review = "Re-review this PR"
 # ci_finished = "CI finished on this PR"
+# conflicts = "This PR has merge conflicts with its base branch"
 # debounce_secs = 30
 
 ## ---- `!` shell commands from the message box ----
