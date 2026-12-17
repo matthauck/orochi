@@ -14,6 +14,7 @@ mod inbox;
 mod parent_hints;
 mod permissions;
 mod pr;
+mod report;
 mod repos;
 mod rewind;
 mod rules;

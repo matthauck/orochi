@@ -88,6 +88,13 @@ impl AppState {
             Some(r) => self.resolve_repo(r).await?,
             None => self.store.get_repo(&caller.repo_id).await?,
         };
+        // The caller's settled decisions go after the prompt (docs/report.md), so a subtask
+        // does not contradict the design or ask about it again.
+        let prompt = format!(
+            "{}{}",
+            req.prompt,
+            self.decisions_for_subtask(&caller).await
+        );
         let settings = TaskSettingsInput {
             permission_mode: Some(mode.clone()),
             model,
@@ -97,7 +104,7 @@ impl AppState {
             .create_task(CreateTask {
                 repo_id: repo.id.clone(),
                 title: req.title,
-                prompt: req.prompt,
+                prompt,
                 kind: Some(TaskKind::Work),
                 pr_number: None,
                 harness: None,

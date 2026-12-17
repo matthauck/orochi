@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fitVisualViewport } from '../lib/viewport';
-  import { addRepo, completionsForRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
+  import { addRepo, completionsForRepo, createTask, removeRepo, setFollowUpStatus, store, ui } from '../lib/app.svelte';
   import SlashComplete from './SlashComplete.svelte';
   import { cloneText } from '../lib/repoclone';
   import TrustNote from './TrustNote.svelte';
@@ -15,7 +15,7 @@
   let repoId = $state<string | null>(ui.newTask.repoId);
   let query = $state('');
   let sel = $state(0);
-  let prompt = $state('');
+  let prompt = $state(ui.newTask.prompt ?? '');
   let title = $state('');
   let busy = $state(false);
   let mode = $state('');
@@ -126,7 +126,13 @@
     busy = true;
     const t = await createTask(repoId, prompt.trim(), title.trim(), createFields({ permission_mode: mode, model, effort }));
     busy = false;
-    if (t) close();
+    if (t) {
+      // Started from a report follow-up: that follow-up is done now.
+      const f = ui.newTask.followUp;
+      const it = f && store.report[f.taskId]?.find((i) => i.id === f.itemId);
+      if (it) void setFollowUpStatus(it, 'done');
+      close();
+    }
   }
   // On the whole form, so ctrl/cmd-enter creates from the title or a select too, not only the prompt.
   function promptKey(e: KeyboardEvent) {

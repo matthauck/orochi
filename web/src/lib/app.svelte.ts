@@ -27,7 +27,7 @@ import { queuedOf, refreshAfter } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView, WorktreePrune,
+  AttachmentRef, Comment, CommentAnchor, ReportChoice, ReportItem, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView, WorktreePrune,
 } from './types';
 import { formatBytes } from './attachments';
 
@@ -146,7 +146,7 @@ export const ui = $state({
   mobilePane: false,
   palette: { open: false, scope: 'all' as PaletteScope, query: '' },
   help: false,
-  newTask: { open: false, repoId: null as string | null },
+  newTask: { open: false, repoId: null as string | null, prompt: '', followUp: null as { taskId: string; itemId: string } | null },
   /** Picker for a task's permission mode / model / effort (header chips and task.set_* commands). */
   picker: { open: false, field: 'permission_mode' as SettingField, taskId: null as string | null },
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
@@ -626,6 +626,7 @@ const taskLru = new Lru<true>(MAX_CACHED_TASKS, (id) => {
   delete store.transcripts[id];
   delete store.turns[id];
   delete store.comments[id];
+  delete store.report[id];
   transcriptLoaded.delete(id);
   diffCache.invalidate(`${id}|`);
 });
@@ -669,9 +670,12 @@ async function fetchTask(id: string) {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
     const after = transcriptLoaded.has(id) ? refreshAfter(list) : 0;
-    const [entries, turns, comments] = await Promise.all([
+    const [entries, turns, comments, report] = await Promise.all([
       fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
+      // The report is extra: a failure to load it must not fail the task.
+      api.listReport(id).catch(() => null),
     ]);
+    if (report) store.report[id] = report;
     const target = (store.transcripts[id] ??= []);
     mergeFetched(target, entries, live);
     store.turns[id] = turns;
@@ -2176,5 +2180,62 @@ export function openPalette(scope: PaletteScope = 'all', query = '') {
   ui.palette = { open: true, scope, query };
 }
 export function startNewTask(repoId: string | null = null) {
-  ui.newTask = { open: true, repoId };
+  ui.newTask = { open: true, repoId, prompt: '', followUp: null };
+}
+
+// ---------- task report (docs/report.md) ----------
+/** Handlers the Report tab registers while mounted; the `report.*` commands drive it. */
+export const reportCtl: {
+  move?: (dir: 1 | -1) => void;
+  toggle?: () => void;
+  /** Answer / act on the selected item: `accept`, `fix`, `decline` (dismiss for a follow-up), `change`, `task`, `open`, `undo`. */
+  act?: (what: 'accept' | 'fix' | 'decline' | 'change' | 'task' | 'open' | 'undo') => void;
+} = {};
+export const reportFor = (taskId: string): ReportItem[] => store.report[taskId] ?? [];
+
+function putReportItem(it: ReportItem) {
+  const list = store.report[it.task_id];
+  if (!list) return;
+  const i = list.findIndex((x) => x.id === it.id);
+  if (i >= 0) list[i] = it;
+}
+
+/** Pick (or with `null` clear) the response to an item; it waits, pending, until `sendReport`. */
+export async function respondReport(it: ReportItem, choice: ReportChoice | null, note?: string): Promise<boolean> {
+  const r = await guard(api.patchReportItem(it.task_id, it.id, { response: choice ? { choice, ...(note?.trim() ? { note: note.trim() } : {}) } : null }));
+  if (r) putReportItem(r);
+  return !!r;
+}
+
+export async function setFollowUpStatus(it: ReportItem, status: 'open' | 'done' | 'dismissed'): Promise<void> {
+  const r = await guard(api.patchReportItem(it.task_id, it.id, { status }));
+  if (r) putReportItem(r);
+}
+
+/** Send every pending response as one message to the agent. */
+export async function sendReport(taskId: string): Promise<boolean> {
+  const r = await guard(api.sendReport(taskId));
+  if (!r) return false;
+  const at = new Date().toISOString();
+  for (const it of reportFor(taskId)) if (r.item_ids.includes(it.id) && it.response) putReportItem({ ...it, response: { ...it.response, sent_at: at } });
+  toast(r.item_ids.length === 1 ? 'Response sent' : `${r.item_ids.length} responses sent`);
+  return true;
+}
+
+/** Open the New Task dialog with a follow-up as its prompt; the follow-up is marked done once the task exists. */
+export function startTaskFromFollowUp(it: ReportItem) {
+  const t = store.tasks[it.task_id];
+  const prompt = it.detail ? `${it.title}\n\n${it.detail}` : it.title;
+  ui.newTask = { open: true, repoId: t?.repo_id ?? null, prompt, followUp: it.source ? null : { taskId: it.task_id, itemId: it.id } };
+}
+
+/** Show a ref's file in the Diff tab (once the diff has rendered it). */
+export function openReportRef(path: string) {
+  setTab('diff');
+  let tries = 0;
+  const go = () => {
+    if (diffCtl.scrollToFile) diffCtl.scrollToFile(path);
+    else if (++tries < 30) setTimeout(go, 100);
+  };
+  setTimeout(go, 50);
 }

@@ -21,6 +21,7 @@ pub mod models;
 pub mod peer;
 pub mod pr;
 pub mod profiles;
+pub mod report;
 pub mod resource_limits;
 pub mod rule;
 pub mod settings;
@@ -47,6 +48,10 @@ pub use model::*;
 pub use models::{vendor_of, ModelCatalog, ModelInfo, Vendor};
 pub use peer::peer_name;
 pub use pr::*;
+pub use report::{
+    ReportChoice, ReportItem, ReportKind, ReportResponse, ReportSeverity, ReportSource,
+    ReportStatus,
+};
 pub use resource_limits::LimitsConfig;
 pub use rule::*;
 pub use settings::{EffectiveSettings, Resolved, SettingSource};

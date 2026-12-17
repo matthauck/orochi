@@ -2,11 +2,12 @@
 
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
+import { pendingCount } from './report';
 import {
   api, cancelEditor, currentTask, installBazelPool, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffFreeze, diffNav, diffSel, discoverRepos, requestPruneWorktrees, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, toggleSubtasks, setCursor, replyToComment, sendComments,
-  sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
+  reportCtl, reportFor, sendReport, sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { lockedKeys } from './keyunlock';
@@ -126,6 +127,7 @@ export function activeScopes(): Scope[] {
   if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen || ui.forgeOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     if (ui.taskId && ui.tab === 'terminal') s.push('terminal');
+    if (ui.taskId && ui.tab === 'report') s.push('report');
     s.push('pane');
   }
   return s;
@@ -200,6 +202,22 @@ const diffMode = (mode: 'whole' | 'unviewed' | 'commits') => () => {
   setTab('diff');
   ui.diff.mode = mode;
 };
+
+const inReport = () => !!ui.taskId && ui.tab === 'report';
+const reportAct = (what: Parameters<NonNullable<typeof reportCtl.act>>[0]) => () => reportCtl.act?.(what);
+const REPORT_COMMANDS: Command[] = [
+  { id: 'report.next', title: 'Report: next item', category: 'Report', hidden: true, when: inReport, run: () => reportCtl.move?.(1) },
+  { id: 'report.prev', title: 'Report: previous item', category: 'Report', hidden: true, when: inReport, run: () => reportCtl.move?.(-1) },
+  { id: 'report.toggle', title: 'Report: open / close the item', category: 'Report', when: inReport, run: () => reportCtl.toggle?.() },
+  { id: 'report.accept', title: 'Report: accept', category: 'Report', when: inReport, run: reportAct('accept') },
+  { id: 'report.fix', title: 'Report: ask for a fix', category: 'Report', when: inReport, run: reportAct('fix') },
+  { id: 'report.decline', title: 'Report: leave it / dismiss', category: 'Report', when: inReport, run: reportAct('decline') },
+  { id: 'report.change', title: 'Report: change (with a note)', category: 'Report', when: inReport, run: reportAct('change') },
+  { id: 'report.task', title: 'Report: start a task from the follow-up', category: 'Report', when: inReport, run: reportAct('task') },
+  { id: 'report.open', title: 'Report: open the subtask or first ref', category: 'Report', when: inReport, run: reportAct('open') },
+  { id: 'report.undo', title: 'Report: clear the pending response', category: 'Report', when: inReport, run: reportAct('undo') },
+  { id: 'report.send', title: 'Report: send responses', category: 'Report', when: () => inReport() && !!ui.taskId && pendingCount(reportFor(ui.taskId)) > 0, run: () => { if (ui.taskId) void sendReport(ui.taskId); } },
+];
 
 export const COMMANDS: Command[] = [
   { id: 'palette.open', title: 'Command palette', label: 'Palette', category: 'Global', hidden: true, run: () => openPalette('all') },
@@ -277,6 +295,8 @@ export const COMMANDS: Command[] = [
   { id: 'tab.diff', title: 'Tab: Diff', category: 'Task', when: hasTask, run: () => setTab('diff') },
   { id: 'tab.terminal', title: 'Tab: Terminal', category: 'Task', when: () => hasTask() && terminalAllowed(), run: () => setTab('terminal') },
   { id: 'terminal.focus', title: 'Type in the terminal', category: 'Task', when: () => hasTask() && ui.tab === 'terminal' && !!terminalCtl.focus, run: () => terminalCtl.focus?.() },
+  { id: 'tab.report', title: 'Tab: Report', category: 'Task', when: hasTask, run: () => setTab('report') },
+  ...REPORT_COMMANDS,
   { id: 'task.tab.pr', title: 'Tab: Pull request', category: 'Task', when: () => hasTask() && !!prForTask(ui.taskId ?? ''), run: () => setTab('pr') },
 
   {

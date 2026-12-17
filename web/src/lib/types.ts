@@ -599,7 +599,7 @@ export interface KeyStatus {
 }
 
 /** What a message orochi wrote to the agent itself is about (`user_message.notice`). */
-export type Notice = 'restart_pending' | 'restart_cancelled' | 'restarted' | 'restart_stopped_work' | 'status_line_missing' | 'stop_hook_blocked' | 'subtask_stopped';
+export type Notice = 'restart_pending' | 'restart_cancelled' | 'restarted' | 'restart_stopped_work' | 'status_line_missing' | 'stop_hook_blocked' | 'subtask_stopped' | 'subtask_shared';
 
 /** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
 export interface DrainStatus {
@@ -838,6 +838,44 @@ export interface Comment {
   current_end_line: number | null;
 }
 
+// ---------- Task report (docs/report.md) ----------
+export type ReportKind = 'review' | 'decision' | 'follow_up';
+export type ReportStatus = 'fixed' | 'declined' | 'held' | 'settled' | 'superseded' | 'open' | 'done' | 'dismissed';
+export type ReportChoice = 'accept' | 'fix' | 'decline' | 'change';
+
+export interface ReportResponse {
+  choice: ReportChoice;
+  note: string | null;
+  at: string;
+  /** null while pending (not sent to the agent yet). */
+  sent_at: string | null;
+}
+
+export interface ReportItem {
+  id: string;
+  task_id: string;
+  kind: ReportKind;
+  status: ReportStatus;
+  title: string;
+  detail: string | null;
+  /** review only. */
+  severity: 'important' | 'minor' | null;
+  /** `path`, `path:line` or `path:start-end`. */
+  refs: string[];
+  superseded_by: string | null;
+  /** A linked row: the parent's read-only copy of a subtask's item. */
+  source: { task_id: string; item_id: string; title: string } | null;
+  response: ReportResponse | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SendReportResult {
+  message_text: string;
+  item_ids: string[];
+  queued: boolean;
+}
+
 export interface NewComment {
   anchor: CommentAnchor;
   quote: string[];
@@ -938,6 +976,7 @@ export type OrochiEvent =
   | { type: 'repo_removed'; repo_id: string }
   | { type: 'rule_fired'; firing: RuleFiring }
   | { type: 'notification'; kind: string; title: string; body: string; route: string; priority: number }
+  | { type: 'report_item'; item: ReportItem }
   | { type: 'comment_created'; comment: Comment }
   | { type: 'comment_updated'; comment: Comment }
   | { type: 'comment_deleted'; task_id: string; comment_id: string }

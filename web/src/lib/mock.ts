@@ -7,6 +7,7 @@ import { FULL_WHOAMI } from './scope';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
 import { createMockRules } from './mockrules';
+import { createMockReport } from './mockreport';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
 import { foregroundCalls } from './subwork';
@@ -761,6 +762,17 @@ export function createMockApi(): Api {
 
   // ---------------- M4: rules ----------------
   const ruleApi = createMockRules();
+  // ---------------- task report (docs/report.md) ----------------
+  const reportApi = createMockReport(
+    emit,
+    (tid, text) => {
+      const steered = tasks[tid]?.agent_state === 'running';
+      push(tid, { type: 'user_message', text, queued: false, ...(steered ? { steered } : {}) });
+      if (!steered) void reply(tid, 'report responses');
+      return false;
+    },
+    (tid) => tasks[tid]?.title,
+  );
 
   // ---------------- Api ----------------
 
@@ -816,6 +828,7 @@ export function createMockApi(): Api {
   return {
     ...(prApi as Required<typeof prApi>),
     ...(ruleApi as Required<typeof ruleApi>),
+    ...reportApi,
     async drainStatus() {
       return { draining: false, since: null, running: 0 };
     },

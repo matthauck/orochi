@@ -10,6 +10,7 @@
 //! is not pre-allowed, so each call asks the user.
 //! `list_tasks` lists the tasks related to the session's (`POST /internal/list-tasks`) and
 //! `message_task` sends one of them a message (`POST /internal/message-task`).
+//! `report` adds to or updates the task's report (`POST /internal/report`, docs/report.md).
 //! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
 //! only checks and acknowledges the list: clients read it from the call in the transcript.
 
@@ -80,6 +81,10 @@ pub trait Approver: Send + Sync {
     /// Message another task's agent: `args` = `{task_id, message}`.
     async fn message_task(&self, _args: Value) -> Result<Value, String> {
         Err("message_task is not available here".into())
+    }
+    /// Add to or update the task's report: `args` = `{items}`.
+    async fn report(&self, _args: Value) -> Result<Value, String> {
+        Err("report is not available here".into())
     }
 }
 
@@ -346,6 +351,31 @@ pub const CI_STATUS_TOOL: &str = "ci_status";
 
 /// MCP tool name for the agent's task list (pre-allowed).
 pub const TODO_WRITE_TOOL: &str = "todo_write";
+/// MCP tool name for the task's report (pre-allowed: it writes only orochi's own state).
+pub const REPORT_TOOL: &str = "report";
+
+fn report_schema() -> Value {
+    json!({
+        "name": REPORT_TOOL,
+        "description": "Record outcomes in this task's report, which the user reads in the Report tab instead of your transcript. Three kinds: `review`, one review finding and what you did (`fixed`, `declined`, or `held`); `decision`, a standing design decision of this effort, only the big ones (`settled` or `held`); `follow_up`, out-of-scope work you found (`open`). `held` means you went ahead with your best guess and want the user's view; keep working, do not wait. If you cannot go on without an answer, ask with AskUserQuestion instead. Decide review findings yourself and record them; do not ask the user about them. Be brief: the user skims this. The title is the gist in one line (under ~12 words). Add detail (1-2 sentences) only when the title is not enough. Group trivial findings into one item, e.g. \"Fixed 4 nits: naming, typos\". Do not restate the diff. The report only grows: update an item by its `id` (e.g. a held finding you later fixed, or the same finding raised again) instead of adding a duplicate. Mark a replaced decision with `supersedes`. In a subtask, set `share_with_parent` on items that matter beyond it: decisions affecting the whole effort, follow-ups outside your scope, held items the parent should rule on. The user's answers arrive as a message starting `[report: responses from the user]`: act on them, then update the items. Call with no items to see the report.",
+        "inputSchema": {"type": "object", "properties": {
+            "items": {"type": "array", "description": "Items to add (no `id`) or update (with `id`)", "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Update this item of your report; only the fields given change"},
+                    "kind": {"type": "string", "enum": ["review", "decision", "follow_up"], "description": "Required for a new item"},
+                    "status": {"type": "string", "enum": ["fixed", "declined", "held", "settled", "open", "done", "dismissed"], "description": "review: fixed|declined|held; decision: settled|held; follow_up: open|done|dismissed. Required for a new item"},
+                    "title": {"type": "string", "description": "One line, at most 120 characters. Required for a new item"},
+                    "detail": {"type": "string", "description": "Optional, at most 400 characters: why, or what you chose over what"},
+                    "severity": {"type": "string", "enum": ["important", "minor"], "description": "review only"},
+                    "refs": {"type": "array", "items": {"type": "string"}, "description": "Up to 5: path, path:line or path:start-end"},
+                    "supersedes": {"type": "string", "description": "decision only: id of the decision this one replaces"},
+                    "share_with_parent": {"type": "boolean", "description": "Also show it in the parent task's report (subtasks only)"}
+                }
+            }}
+        }}
+    })
+}
 
 fn deny(message: impl Into<String>) -> Value {
     json!({"behavior": "deny", "message": message.into()})
@@ -479,6 +509,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(comment_reply_schema());
             tools.push(ci_status_schema());
             tools.push(todo_write_schema());
+            tools.push(report_schema());
             tools.push(set_base_branch_schema());
             tools.push(get_repo_rules_schema());
             tools.push(set_repo_rules_schema());
@@ -693,6 +724,44 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
+            if name == REPORT_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.report(args).await {
+                    Ok(v) => {
+                        let msg = v.get("message").and_then(Value::as_str).unwrap_or("");
+                        let ids: Vec<String> = v
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .map(|i| {
+                                        format!(
+                                            "- {} {} {}: {}",
+                                            i["id"].as_str().unwrap_or(""),
+                                            i["kind"].as_str().unwrap_or(""),
+                                            i["status"].as_str().unwrap_or(""),
+                                            i["title"].as_str().unwrap_or("")
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let text = if ids.is_empty() {
+                            msg.to_string()
+                        } else {
+                            format!("{msg}\n{}", ids.join("\n"))
+                        };
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("report not updated: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
             if name == TODO_WRITE_TOOL {
                 let args = params.get("arguments").cloned().unwrap_or(Value::Null);
                 let result = match todo_write(&args) {
@@ -862,6 +931,16 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/comment-reply", Value::Object(body))
+            .await
+    }
+
+    async fn report(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/report", Value::Object(body))
             .await
     }
 
@@ -1629,7 +1708,7 @@ mod tests {
         // Claude's server: the list is the old one and a call is refused.
         let plain = mock(Ok(json!({})));
         let n = names(&handle_message(&list, &plain).await.unwrap());
-        assert_eq!(n.len(), 12);
+        assert_eq!(n.len(), 13);
         assert!(!n.iter().any(|t| t.ends_with("_worktree")));
         let r = handle_message(&call("enter_worktree"), &plain)
             .await
@@ -1638,7 +1717,7 @@ mod tests {
         // Codex's: both tools, and the call reaches the approver.
         let codex = WithWorktree(mock(Ok(json!({}))));
         let n = names(&handle_message(&list, &codex).await.unwrap());
-        assert_eq!(n.len(), 14);
+        assert_eq!(n.len(), 15);
         assert!(
             n.contains(&"enter_worktree".to_string()) && n.contains(&"exit_worktree".to_string())
         );
@@ -1731,6 +1810,7 @@ mod tests {
                 "comment_reply",
                 "ci_status",
                 "todo_write",
+                "report",
                 "set_base_branch",
                 "get_repo_rules",
                 "set_repo_rules",

@@ -18,6 +18,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// What every shared-report-items hint says (`report::hint_parent_of_shared`), to label kept
+/// hints that are only those.
+pub(crate) const SHARED_MARK: &str = ") shared with your report: ";
+
 impl AppState {
     /// `child` ended a turn: hint its parent, if it has one (see the module docs).
     ///
@@ -62,24 +66,42 @@ impl AppState {
             child.as_str(),
             view.status.label(),
         );
+        self.deliver_parent_hint(&parent, Notice::SubtaskStopped, text)
+            .await;
+    }
+
+    /// Hint `parent`'s agent: steered in when it is at work, a turn of its own when its last
+    /// verdict is `waiting`, else kept for its next message (see the module docs). Also used
+    /// when a subtask shares report items ([`crate::report`]).
+    pub(crate) async fn deliver_parent_hint(
+        self: &Arc<Self>,
+        parent: &orochi_core::event::TaskView,
+        notice: Notice,
+        text: String,
+    ) {
+        let pid = &parent.task.id;
+        if parent.task.done_at.is_some()
+            || parent.task.archived_at.is_some()
+            || parent.agent_state.is_none()
+        {
+            return;
+        }
         let at_work = matches!(
             parent.agent_state,
             Some(AgentState::Running | AgentState::WaitingPermission)
         );
         if at_work || parent.agent_status == Some(AgentStatus::Waiting) {
-            if let Err(e) = self
-                .send_notice_automated(&pid, Notice::SubtaskStopped, text)
-                .await
-            {
+            if let Err(e) = self.send_notice_automated(pid, notice, text).await {
                 tracing::debug!(parent = %pid, error = %e, "hinting the parent task failed");
             }
-        } else if let Err(e) = self.store.add_parent_hint(&pid, &text).await {
+        } else if let Err(e) = self.store.add_parent_hint(pid, &text).await {
             tracing::warn!(parent = %pid, error = %e, "keeping the hint for the parent task failed");
         }
     }
 
-    /// The kept hints for `task`, joined, to go in front of the next message its agent gets.
-    pub(crate) async fn take_parent_hints(&self, task: &TaskId) -> Option<String> {
+    /// The kept hints for `task`, joined, to go in front of the next message its agent gets, and
+    /// the notice they show as: shared report items when that is all they are.
+    pub(crate) async fn take_parent_hints(&self, task: &TaskId) -> Option<(String, Notice)> {
         let hints = match self.store.take_parent_hints(task).await {
             Ok(h) => h,
             Err(e) => {
@@ -87,6 +109,11 @@ impl AppState {
                 return None;
             }
         };
-        (!hints.is_empty()).then(|| hints.join("\n"))
+        let notice = if hints.iter().all(|h| h.contains(SHARED_MARK)) {
+            Notice::SubtaskShared
+        } else {
+            Notice::SubtaskStopped
+        };
+        (!hints.is_empty()).then(|| (hints.join("\n"), notice))
     }
 }

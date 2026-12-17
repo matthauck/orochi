@@ -1,0 +1,91 @@
+# Task report
+
+A task's **report** is a short list that holds what the agent decided and what it did with review feedback, so the user can read the outcome of an effort without reading the transcript. It shows as the **Report** tab of the task pane. The agent writes it with the `report` MCP tool; the user answers items there and sends the answers back in one message.
+
+## Why
+
+Much of an agent's work only needs the user at a few points, but the outcome is spread over a long transcript: which review findings were fixed or declined, which design choices were made, what was left for later. Agents also stop to ask about trivial review feedback because there is nowhere to put "I decided this, tell me if you disagree". The report is that place: the agent decides, records it in a line, and keeps going; the user skims and overturns what they disagree with.
+
+## Items
+
+Three kinds, each with its own statuses:
+
+| Kind | What it is | Statuses |
+|---|---|---|
+| `review` | One review finding and what was done about it | `fixed`, `declined`, `held` |
+| `decision` | A standing decision or design choice of the effort: the big items | `settled`, `held`, `superseded` |
+| `follow_up` | Work found along the way that is out of scope | `open`, `done`, `dismissed` |
+
+**Held** means "I want your view": the agent goes ahead with its best guess and the item waits for the user without blocking anything. A question that truly blocks the work is not a report item; it is `AskUserQuestion`, as before.
+
+Each item has a `title` (one line, at most 120 characters), an optional `detail` (at most 400 characters), and for `review` an optional `severity` (`important` or `minor`). `refs` (at most 5) point at code: `path`, `path:line` or `path:start-end`. A decision can **supersede** an earlier one: the old one becomes `superseded` and links to the new one. Nothing is ever deleted: the report only grows, and items change status.
+
+The caps are deliberate. A report is read at a glance; the tool's description tells agents to write the gist in the title, add detail only when the title is not enough, and group trivial findings into one item ("Fixed 4 nits: naming, typos").
+
+## One report per task, linked up to the parent
+
+Every task has its own report. A review inside a subtask usually matters only there, so nothing goes up on its own. A subtask **shares** an item with its parent (`share_with_parent`) when it matters beyond the subtask: a decision that affects the effort, a follow-up outside its scope, a held item the parent or the user should rule on.
+
+A shared item appears in the parent's report as a **linked row**: a read-only copy that names the subtask it came from and stays in step with the original (when the subtask fixes or supersedes it, the parent's row changes too). The user answers a linked row in the subtask, which owns the work; the row links there. The parent's agent is told about new shared items by an orochi notice, delivered like the subtask-stopped hint: steered into its turn while it works, starting a turn when it is waiting (on its subtasks, say), and otherwise kept for its next message, so an idle parent spends no turn on it.
+
+Decisions also flow **down**: a task started with `spawn_task` gets its parent's settled decisions after its prompt, labelled as coming from orochi, so subtasks do not contradict the design or ask about it again.
+
+## Answering
+
+On an item of its own report, the user picks a response:
+
+| Kind | Responses |
+|---|---|
+| `review` | `accept` (go with what you did), `fix`, `decline` |
+| `decision` | `accept`, `change` (with a note saying what to change) |
+
+Any response can carry a note. Responses wait on the items, marked pending, until the user sends them: `Send` composes **one** message to the agent listing every pending response, so answering five items costs one turn. The message comes from the user, so it carries the user's authority.
+
+Follow-ups are not sent: the user marks them `done` or `dismissed`, or starts a task from one (the New Task dialog opens with the follow-up as its prompt, and the follow-up becomes `done` when the task is created).
+
+## Attention
+
+Report items never make a task "need" the user: held items show as a count on the Report tab (and pending responses as a second count), the way pending comments show on the Diff tab. Anything that needs the user right away still goes through `AskUserQuestion` or a permission prompt.
+
+## Agent tool
+
+`report` (pre-allowed; writes only orochi's own state):
+
+```json
+{ "items": [
+  { "kind": "review", "status": "fixed", "title": "Unchecked unwrap in the poller", "severity": "important", "refs": ["crates/orochi-forge/src/poller.rs:88"] },
+  { "kind": "decision", "status": "held", "title": "Store report items in their own table, not the transcript", "detail": "Items carry user responses and link across tasks.", "share_with_parent": true },
+  { "id": "01J…", "status": "declined", "detail": "Out of scope: the old API has no callers." }
+] }
+```
+
+An item without `id` is new (`kind`, `status` and `title` required). With `id` it updates that item of the caller's own report: only the fields given change, `kind` cannot. `supersedes` (a decision id) marks that decision superseded by this one. An empty call (`{}` or `items: []`) returns the current report in compact form, for an agent that lost track after compaction. The result lists each item's id, kind, status and title.
+
+User responses reach the agent as a message starting `[report: responses from the user]`, one line per item naming its id, so the agent can update the item when it has acted.
+
+## API
+
+`ReportItem`:
+
+```jsonc
+{
+  "id": "01J…", "task_id": "01J…",
+  "kind": "review" | "decision" | "follow_up",
+  "status": "fixed" | "declined" | "held" | "settled" | "superseded" | "open" | "done" | "dismissed",
+  "title": "…", "detail": "…" | null,
+  "severity": "important" | "minor" | null,       // review only
+  "refs": ["path:12"],
+  "superseded_by": "01J…" | null,                  // decision only
+  "source": { "task_id": "01J…", "item_id": "01J…", "title": "subtask title" } | null,  // a linked row
+  "response": { "choice": "accept" | "fix" | "decline" | "change", "note": "…" | null, "at": "…", "sent_at": "…" | null } | null,
+  "created_at": "…", "updated_at": "…"
+}
+```
+
+- `GET /api/tasks/:id/report` → `ReportItem[]`, oldest first.
+- `PATCH /api/tasks/:id/report/:item` with `{ "response": { "choice", "note"? } | null }` sets or clears the pending response (`409` on a linked row, or when `response` is already sent and unchanged), or with `{ "status": "open" | "done" | "dismissed" }` on a follow-up. `400` for a choice the kind does not take, or `change` without a note. → the item.
+- `POST /api/tasks/:id/report/send` sends every pending response as one message (queued when the agent is busy, like comments). `400` when there are none. → `{ "message_text", "item_ids", "queued" }`. Mobile clients are held to the same rule as `.../comments/send`.
+- WebSocket: `{ "type": "report_item", "item": ReportItem }` whenever an item is created or changes (upsert by id).
+- `POST /internal/report` (`report` tool): `{ "session_id", "items": [...] }` → `{ "items": [{ "id", "kind", "status", "title" }], "message" }`. `400` names the first invalid item and why (unknown status for the kind, a title over 120 characters, an id of another task, …); nothing is written then.
+
+Deleting a task deletes its report, and linked rows in its parent keep their last copy.

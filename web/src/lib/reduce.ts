@@ -2,6 +2,7 @@
 
 import type {
   Comment,
+  ReportItem,
   DrainStatus,
   ClaudeAuthStatus,
   CodexAuthStatus,
@@ -42,6 +43,8 @@ export interface State {
   bgOutput: Record<string, BgOutput>;
   /** M2: line comments per task, ascending by created_at. */
   comments: Record<string, Comment[]>;
+  /** Task report items per task (docs/report.md), ascending by created_at. */
+  report: Record<string, ReportItem[]>;
   /** M3: mirrored PRs keyed by `prKey`. */
   prs: Record<string, PrView>;
   /** M3: last fetched PR detail per `prKey`. */
@@ -84,6 +87,7 @@ export function emptyState(): State {
     diffVersion: {},
     bgOutput: {},
     comments: {},
+    report: {},
     prs: {},
     prDetail: {},
     forge: [],
@@ -167,6 +171,18 @@ export function upsertComment(s: State, c: Comment): void {
   }
 }
 
+/** Upsert a report item, only into a report that is loaded (a later fetch brings the rest). */
+export function upsertReportItem(s: State, it: ReportItem): void {
+  const list = s.report[it.task_id];
+  if (!list) return;
+  const i = list.findIndex((x) => x.id === it.id);
+  if (i >= 0) list[i] = it;
+  else {
+    list.push(it);
+    list.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
+  }
+}
+
 export interface Effects {
   /** Inbox membership changed: caller should refetch `GET /api/inbox`. */
   refetchInbox?: boolean;
@@ -192,6 +208,7 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       delete s.transcripts[ev.task_id];
       delete s.turns[ev.task_id];
       delete s.comments[ev.task_id];
+      delete s.report[ev.task_id];
       s.inbox = s.inbox.filter((i) => i.task_id !== ev.task_id);
       return {};
     case 'session_state_changed': {
@@ -318,6 +335,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return { refetchRules: true };
     case 'notification':
       // Side effect only (desktop notification); see app.svelte.ts.
+      return {};
+    case 'report_item':
+      upsertReportItem(s, ev.item);
       return {};
     case 'comment_created':
     case 'comment_updated': {
