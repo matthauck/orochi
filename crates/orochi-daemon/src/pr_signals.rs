@@ -37,6 +37,7 @@ pub fn compute_signals(pr: &PullRequest, detail: Option<&PrDetail>, me: Option<&
         s.labels = d.labels.clone();
         s.mergeable = d.mergeable;
         s.mergeable_state = d.mergeable_state.clone();
+        s.merge_queued = d.merge_queued;
         s.checks_total = d.checks.total;
         s.checks_passed = d.checks.passed;
         s.checks_failed = d.checks.failed;
@@ -122,7 +123,9 @@ pub fn compute_signals(pr: &PullRequest, detail: Option<&PrDetail>, me: Option<&
         && !conflicts
         && !blocked
         && matches!(pr.ci_state, CiState::Success | CiState::None);
-    if ready {
+    if s.merge_queued && pr.state == PrState::Open {
+        r.push(PrReason::MergeQueued);
+    } else if ready {
         r.push(PrReason::ReadyToMerge);
     } else if approved {
         r.push(PrReason::Approved);
@@ -243,6 +246,13 @@ mod tests {
             compute_signals(&p, Some(&d), None).reasons,
             vec![PrReason::ReadyToMerge]
         );
+        // Queued: no longer "ready to merge", it is already on its way.
+        d.merge_queued = true;
+        assert_eq!(
+            compute_signals(&p, Some(&d), None).reasons,
+            vec![PrReason::MergeQueued]
+        );
+        d.merge_queued = false;
         // Mergeability not computed yet: approved, not ready.
         d.mergeable = None;
         d.mergeable_state = Some("unknown".into());

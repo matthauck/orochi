@@ -1787,6 +1787,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
         S::Unpushed => ("push", Tone::Warn),
         S::NoPr => ("no PR", Tone::Warn),
         S::InReview => ("in review", Tone::Dim),
+        S::Queued => ("merging", Tone::Ok),
         S::Conflicts => ("conflict", Tone::Err),
         S::CiFailed => ("CI failed", Tone::Err),
         S::ChangesRequested => ("changes", Tone::Warn),

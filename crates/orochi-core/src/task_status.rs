@@ -50,6 +50,8 @@ pub enum TaskStatus {
     NoPr,
     /// Done, PR open, waiting on review.
     InReview,
+    /// The PR is in the merge queue: GitHub merges it when its turn comes.
+    Queued,
     /// In review, and the PR has merge conflicts.
     Conflicts,
     /// In review, and the PR's CI is failing.
@@ -108,6 +110,8 @@ pub struct PrFacts {
     pub conflicts: bool,
     /// Open with failing CI.
     pub ci_failed: bool,
+    /// Open and in the merge queue.
+    pub queued: bool,
     pub review: ReviewDecision,
     /// I authored it.
     pub mine: bool,
@@ -226,7 +230,9 @@ impl TaskStatus {
                 Some(Shipped::NoPr) if !i.has_pr => S::NoPr,
                 // A PR linked after the turn ended makes a `no_pr` task "in review".
                 Some(Shipped::NoPr) | Some(Shipped::Pushed) => {
-                    if pr.conflicts {
+                    if pr.queued {
+                        S::Queued
+                    } else if pr.conflicts {
                         S::Conflicts
                     } else if pr.ci_failed {
                         S::CiFailed
@@ -257,7 +263,9 @@ impl TaskStatus {
         match self {
             S::Archived | S::Done => Turn::Nobody,
             S::Starting | S::Running => Turn::Agent,
-            S::WaitingOnCi | S::Waiting | S::InReview | S::WaitingOnAuthor => Turn::Others,
+            S::WaitingOnCi | S::Waiting | S::InReview | S::WaitingOnAuthor | S::Queued => {
+                Turn::Others
+            }
             _ => Turn::Me,
         }
     }
@@ -292,6 +300,7 @@ impl TaskStatus {
             S::Unpushed => "ready to push",
             S::NoPr => "ready for PR",
             S::InReview => "waiting on review",
+            S::Queued => "in merge queue",
             S::Conflicts => "merge conflict",
             S::CiFailed => "CI failed",
             S::ChangesRequested => "changes requested",
@@ -459,6 +468,14 @@ mod tests {
             ship(Some(Shipped::Pushed), true, Some(p))
         };
         assert_eq!(pr(|p| p.review = ReviewDecision::Approved), S::Approved);
+        // In the merge queue beats everything else about an open PR.
+        assert_eq!(
+            pr(|p| {
+                p.review = ReviewDecision::Approved;
+                p.queued = true
+            }),
+            S::Queued
+        );
         assert_eq!(
             pr(|p| p.review = ReviewDecision::ChangesRequested),
             S::ChangesRequested
@@ -526,7 +543,13 @@ mod tests {
         assert_eq!(S::Archived.turn(), Turn::Nobody);
         assert_eq!(S::Running.turn(), Turn::Agent);
         assert_eq!(S::Starting.turn(), Turn::Agent);
-        for s in [S::WaitingOnCi, S::Waiting, S::InReview, S::WaitingOnAuthor] {
+        for s in [
+            S::WaitingOnCi,
+            S::Waiting,
+            S::InReview,
+            S::WaitingOnAuthor,
+            S::Queued,
+        ] {
             assert_eq!(s.turn(), Turn::Others, "{s:?}");
         }
         for s in [S::NeedsApproval, S::NeedsInput, S::Idle, S::New, S::Ready] {

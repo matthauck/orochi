@@ -334,6 +334,10 @@ pub struct PrDetail {
     /// no reviews (or the forge does not say); then it is derived from `reviews`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_decision: Option<GhReviewDecision>,
+    /// The PR is in the base branch's merge queue: still open, but GitHub merges it when its
+    /// turn comes (GraphQL `isInMergeQueue`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_queued: bool,
 }
 
 /// GitHub's PR-level `reviewDecision`.

@@ -795,3 +795,20 @@ async fn pr_detail_carries_githubs_review_decision() {
         .unwrap();
     assert!(q.body.contains("reviewDecision"), "{}", q.body);
 }
+
+#[tokio::test]
+async fn pr_detail_reports_the_merge_queue() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let pr = PrRef::new("acme", "widgets", 42);
+    assert!(!forge(&m).pr_detail(&pr).await.unwrap().merge_queued);
+    let gql = fx("graphql_threads.json");
+    let with = gql.replacen(
+        "\"pullRequest\": {",
+        "\"pullRequest\": {\"isInMergeQueue\": true,",
+        1,
+    );
+    assert_ne!(gql, with, "fixture shape changed");
+    m.on("POST", "/graphql", Reply::json(&with));
+    assert!(forge(&m).pr_detail(&pr).await.unwrap().merge_queued);
+}

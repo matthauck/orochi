@@ -242,6 +242,10 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_ci,
+  (SELECT json_extract(p.detail, '$.merge_queued') FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_queued,
   -- Did I submit a review of the linked PR's head commit: approve, request changes, or comment
   -- (an agent posting the review for me usually comments)? Drafts and dismissals are not verdicts.
   (SELECT COUNT(*) > 0 FROM prs p
@@ -281,6 +285,7 @@ fn pr_facts(r: &SqliteRow) -> Result<Option<PrFacts>> {
                 .as_deref(),
         ),
         ci_failed: r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure"),
+        queued: r.try_get::<Option<i64>, _>("pr_queued")?.unwrap_or(0) != 0,
         review,
         mine: r.try_get::<Option<String>, _>("pr_my_role")?.as_deref() == Some("author"),
         i_reviewed_head: r

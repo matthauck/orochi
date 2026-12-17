@@ -380,14 +380,16 @@ impl GitHubForge {
             .ok_or_else(|| ForgeError::Parse("missing login in /user".into()))
     }
 
-    /// Review threads plus GitHub's own `reviewDecision` (one GraphQL call per page).
+    /// Review threads, GitHub's own `reviewDecision` and whether the PR sits in the merge queue
+    /// (one GraphQL call per page).
     async fn review_threads(
         &self,
         pr: &PrRef,
-    ) -> Result<(Vec<ReviewThread>, Option<GhReviewDecision>)> {
-        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewDecision reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine comments(first:100){nodes{databaseId body createdAt author{login} pullRequestReview{databaseId}}}}}}}}";
+    ) -> Result<(Vec<ReviewThread>, Option<GhReviewDecision>, bool)> {
+        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewDecision isInMergeQueue reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine comments(first:100){nodes{databaseId body createdAt author{login} pullRequestReview{databaseId}}}}}}}}";
         let mut threads = Vec::new();
         let mut decision = None;
+        let mut queued = false;
         let mut after: Option<String> = None;
         for _ in 0..self.max_pages {
             let resp = self
@@ -406,6 +408,10 @@ impl GitHubForge {
                     .pointer("/data/repository/pullRequest/reviewDecision")
                     .and_then(Value::as_str)
                     .and_then(GhReviewDecision::parse);
+                queued = resp
+                    .pointer("/data/repository/pullRequest/isInMergeQueue")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             }
             let conn = resp
                 .pointer("/data/repository/pullRequest/reviewThreads")
@@ -419,7 +425,7 @@ impl GitHubForge {
                 break;
             }
         }
-        Ok((threads, decision))
+        Ok((threads, decision, queued))
     }
 
     async fn checks(&self, pr: &PrRef, sha: &str) -> Result<ChecksSummary> {
@@ -598,6 +604,8 @@ impl Forge for GitHubForge {
             .collect::<Result<_>>()?;
         d.threads = threads.0;
         d.review_decision = threads.1;
+        // A merged or closed PR has left the queue whatever a stale answer says.
+        d.merge_queued = threads.2 && d.state == PrState::Open;
         d.checks = checks;
         Ok(d)
     }

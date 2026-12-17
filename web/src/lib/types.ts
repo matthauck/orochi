@@ -14,7 +14,7 @@ export type TaskStatus =
   | 'archived' | 'done' | 'starting' | 'needs_approval' | 'running' | 'waiting_on_ci'
   | 'needs_input' | 'blocked' | 'errored' | 'merged' | 'waiting'
   | 'your_verdict' | 'waiting_on_author' | 'review_submitted'
-  | 'unpushed' | 'no_pr' | 'in_review' | 'conflicts' | 'ci_failed' | 'changes_requested' | 'approved' | 'ready'
+  | 'unpushed' | 'no_pr' | 'in_review' | 'queued' | 'conflicts' | 'ci_failed' | 'changes_requested' | 'approved' | 'ready'
   | 'idle' | 'stopped' | 'new';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';
 export type SlotState = 'free' | 'leased' | 'dirty';
@@ -309,11 +309,12 @@ export type CiState = 'none' | 'pending' | 'success' | 'failure';
 /** Why a PR is worth a look; chips on inbox rows (docs/api-inbox.md). Priority order. */
 export type PrReason =
   | 'changes_requested' | 'ci_failed' | 'review_requested' | 'new_comments' | 'conflicts'
-  | 'ready_to_merge' | 'approved' | 'ci_pending';
+  | 'ready_to_merge' | 'merge_queued' | 'approved' | 'ci_pending';
 export interface PrSignals {
   labels: string[];
   mergeable: boolean | null;
   mergeable_state: string | null;
+  merge_queued?: boolean;
   checks_total: number;
   checks_passed: number;
   checks_failed: number;
@@ -415,6 +416,7 @@ export interface PrDetail {
   draft: boolean;
   mergeable: boolean | null;
   mergeable_state: string | null;
+  merge_queued?: boolean;
   head_sha: string;
   head_ref: string;
   base_ref: string;

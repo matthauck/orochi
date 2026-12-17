@@ -410,6 +410,8 @@ pub enum PrReason {
     ReadyToMerge,
     Approved,
     CiPending,
+    /// In the base branch's merge queue: GitHub merges it when its turn comes.
+    MergeQueued,
 }
 
 /// Facts derived from the stored forge detail, so list rows can say why a PR is where it is
@@ -420,6 +422,9 @@ pub struct PrSignals {
     /// `None` while the forge computes it.
     pub mergeable: Option<bool>,
     pub mergeable_state: Option<String>,
+    /// In the merge queue (open, but already handed to GitHub to merge).
+    #[serde(default)]
+    pub merge_queued: bool,
     pub checks_total: u32,
     pub checks_passed: u32,
     pub checks_failed: u32,

@@ -2933,6 +2933,7 @@ pub(crate) mod tests {
         assert_eq!(b(S::NoPr), ("no PR".into(), Tone::Warn));
         assert_eq!(b(S::InReview), ("in review".into(), Tone::Dim));
         assert_eq!(b(S::Approved), ("approved".into(), Tone::Ok));
+        assert_eq!(b(S::Queued), ("merging".into(), Tone::Ok));
         assert_eq!(b(S::CiFailed), ("CI failed".into(), Tone::Err));
         assert_eq!(b(S::ChangesRequested), ("changes".into(), Tone::Warn));
         assert_eq!(b(S::Conflicts), ("conflict".into(), Tone::Err));

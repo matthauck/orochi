@@ -2995,3 +2995,31 @@ async fn a_notification_about_a_tasks_pr_goes_to_the_task() {
         Some(format!("http://web:7878/#/task/{tid}").as_str())
     );
 }
+
+#[tokio::test]
+async fn a_queued_pr_is_marked_queued_and_then_merged_in_the_mirror() {
+    let e = setup().await;
+    let pr = PrRef::new("origin", "proj", 31);
+    let key = orochi_core::PrKey::new("github", "origin", "proj", 31);
+    e.forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    e.poll().await;
+    // Queued: still open, and the signals say so.
+    e.forge.update_pr(&pr, |d| {
+        d.merge_queued = true;
+        d.updated_at = Utc::now() + CD::seconds(2);
+    });
+    e.poll().await;
+    let p = e.state.store.find_pr(&key).await.unwrap().unwrap();
+    assert_eq!(p.state, orochi_core::PrState::Open);
+    let details = e.state.store.pr_details(Some(&key)).await.unwrap();
+    assert_eq!(details[&key]["merge_queued"], true);
+    // Merged by the queue: the mirror follows.
+    e.forge.update_pr(&pr, |d| {
+        d.merge_queued = false;
+        d.state = orochi_forge::PrState::Merged;
+        d.updated_at = Utc::now() + CD::seconds(4);
+    });
+    e.poll().await;
+    let p = e.state.store.find_pr(&key).await.unwrap().unwrap();
+    assert_eq!(p.state, orochi_core::PrState::Merged);
+}
