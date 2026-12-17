@@ -459,14 +459,22 @@ fn render(
             c.pending, c.total
         )
     } else {
+        // Without `expect_checks` a pass (or "no checks") may be only the checks that had
+        // registered by then: say so, since agents tend to take it as final.
+        let unchecked = if expect.iter().all(|e| e.trim().is_empty()) {
+            " No `expect_checks` given, so checks that had not started yet are not counted: if \
+             the PR has more, call again with `expect_checks` naming the ones that gate it."
+        } else {
+            ""
+        };
         match c.conclusion {
-            ChecksConclusion::Success => format!("CI passed ({} checks).", c.total),
+            ChecksConclusion::Success => format!("CI passed ({} checks).{unchecked}", c.total),
             ChecksConclusion::Failure => format!(
                 "CI failed: {}. Read the failing check's log (`gh run view --log-failed`, or its \
                  url) and fix it.",
                 c.failed_names.join(", ")
             ),
-            _ => "The PR has no checks.".to_string(),
+            _ => format!("The PR has no checks.{unchecked}"),
         }
     };
     json!({
@@ -694,6 +702,10 @@ mod tests {
         assert!(v["message"].as_str().unwrap().contains("CodeQL"), "{v}");
         // Without `expect_checks` it still waits for everything.
         assert!(!settled(&d, None, &[], S, false).0);
+        assert!(!v["message"]
+            .as_str()
+            .unwrap()
+            .contains("No `expect_checks`"));
         // A skipped expected check alone is not a pass.
         d.checks.items[0].status = CheckStatus::Skipped;
         d.checks.items[1].status = CheckStatus::Skipped;
@@ -710,5 +722,21 @@ mod tests {
         assert!(!settled(&none, None, &expect, NO_CHECKS_GRACE, true).0);
         // Blank entries expect nothing.
         assert!(settled(&none, None, &[" ".to_string()], NO_CHECKS_GRACE, false).0);
+    }
+
+    #[test]
+    fn a_pass_without_expected_checks_says_more_may_come() {
+        let hint = "No `expect_checks` given";
+        let msg = |d: &PrDetail, expect: &[String]| {
+            render(d, true, true, None, expect, S)["message"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let pass = detail(ChecksConclusion::Success, "abc");
+        assert!(msg(&pass, &[]).contains(hint));
+        assert!(msg(&detail(ChecksConclusion::None, "abc"), &[]).contains(hint));
+        assert!(!msg(&pass, &["lint".to_string()]).contains(hint));
+        assert!(!msg(&detail(ChecksConclusion::Failure, "abc"), &[]).contains(hint));
     }
 }

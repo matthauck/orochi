@@ -866,9 +866,56 @@ impl AppState {
     }
 }
 
+/// Add-on to the session system prompt in a Bazel repo that uses the pool ([`uses_pool`]).
+/// Agents whose `bazel` was slow, queued or failing were seen to run `go test` instead, which
+/// skips the pool, its cache and the memory gate.
+pub(crate) const BAZEL_PROMPT: &str = "This repo builds with Bazel, and orochi routes every \
+     `bazel` run through a shared build pool and memory gate. Build and test what Bazel builds \
+     only with `bazel` (narrow the targets to go faster). Never go around it by running the \
+     toolchain directly (`go test`, `go build`, `cargo`, `pytest`, …), even when `bazel` is \
+     slow, queued or failing: fix the build, or report the failure and stop.";
+
+/// Bazel's workspace marker files.
+const WORKSPACE_FILES: [&str; 3] = ["MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE"];
+
+/// Whether sessions of the repo at `repo_root`, working in `cwd`, build with Bazel through the
+/// pool: the repo does not opt out (`[bazel] pool = false`) and `cwd` or the shared main
+/// checkout is a Bazel workspace.
+pub(crate) fn uses_pool(repo_root: &Path, cwd: &Path) -> bool {
+    let enabled = orochi_git::RepoConfig::load(repo_root)
+        .map(|c| c.bazel.pool)
+        .unwrap_or(false);
+    let main = orochi_git::main_path(&repo_root.join("wt"));
+    enabled
+        && [cwd, main.as_path()]
+            .iter()
+            .any(|d| WORKSPACE_FILES.iter().any(|f| d.join(f).is_file()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_pool_needs_a_bazel_workspace_and_no_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let main = orochi_git::main_path(&root.join("wt"));
+        let slot = root.join("wt").join("01");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&slot).unwrap();
+        assert!(!uses_pool(root, &slot));
+        std::fs::write(slot.join("MODULE.bazel"), "").unwrap();
+        assert!(uses_pool(root, &slot));
+        // From the clone root, the main checkout says.
+        assert!(!uses_pool(root, root));
+        std::fs::write(main.join("WORKSPACE"), "").unwrap();
+        assert!(uses_pool(root, root));
+        let mut cfg = orochi_git::RepoConfig::default();
+        cfg.bazel.pool = false;
+        cfg.save(root).unwrap();
+        assert!(!uses_pool(root, &slot));
+    }
 
     #[test]
     fn resolves_installed_then_path() {
