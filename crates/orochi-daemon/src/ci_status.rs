@@ -25,6 +25,10 @@ pub const MAX_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How often a forge refresh of the PR is requested while waiting.
 const NUDGE_EVERY: Duration = Duration::from_secs(30);
+/// While checks are still running, the PR is fetched directly this often, octobot or not: the
+/// queued refresh waits for the PR to go quiet, and each finishing check resets that, so a
+/// failure could otherwise sit unseen for minutes.
+const PENDING_FETCH_EVERY: Duration = Duration::from_secs(20);
 /// With octobot connected, a refresh is still requested this often in case a hint was lost.
 const OCTOBOT_NUDGE_EVERY: Duration = Duration::from_secs(300);
 /// A PR orochi does not mirror yet (just opened) gets this long to be fetched, even when the
@@ -136,9 +140,23 @@ impl AppState {
             let octobot = self
                 .forge_runtime(&forge)
                 .is_some_and(|rt| rt.octobot_live.load(Ordering::Relaxed));
-            if nudge_due(octobot, detail.is_some(), last_nudge.map(|t| t.elapsed())) {
+            let pending = detail
+                .as_ref()
+                .is_some_and(|d| d.checks.conclusion == ChecksConclusion::Pending);
+            let since = last_nudge.map(|t| t.elapsed());
+            let fetch_pending = pending && since.is_none_or(|t| t >= PENDING_FETCH_EVERY);
+            if fetch_pending || nudge_due(octobot, detail.is_some(), since) {
                 last_nudge = Some(Instant::now());
                 match &detail {
+                    // Checks running: fetch now, so a failure is seen without the debounce.
+                    Some(_) if fetch_pending => {
+                        let state = self.clone();
+                        let (forge, pr) =
+                            (forge.clone(), orochi_forge::PrRef::new(owner, name, number));
+                        tokio::spawn(orochi_forge::api_log::scope("ci_status", async move {
+                            state.fetch_pr_now(&forge, pr).await
+                        }));
+                    }
                     // Mirrored: refetch it like a finished check suite (coalesced with hints).
                     Some(_) => {
                         if let Some(rt) = self.forge_runtime(&forge) {
