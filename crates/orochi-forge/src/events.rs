@@ -40,6 +40,12 @@ pub enum ForgeEvent {
     PrClosed {
         pr: PrRef,
     },
+    /// An open PR started conflicting with its base (GitHub `mergeable: false` or
+    /// `mergeable_state: "dirty"`, see `orochi_core::pr::pr_has_conflicts`).
+    MergeConflict {
+        pr: PrRef,
+        head_sha: String,
+    },
 }
 
 impl ForgeEvent {
@@ -51,7 +57,8 @@ impl ForgeEvent {
             | ForgeEvent::ChecksCompleted { pr, .. }
             | ForgeEvent::PushedToPr { pr, .. }
             | ForgeEvent::PrMerged { pr }
-            | ForgeEvent::PrClosed { pr } => pr,
+            | ForgeEvent::PrClosed { pr }
+            | ForgeEvent::MergeConflict { pr, .. } => pr,
         }
     }
 
@@ -65,6 +72,7 @@ impl ForgeEvent {
             ForgeEvent::PushedToPr { .. } => "PushedToPr",
             ForgeEvent::PrMerged { .. } => "PrMerged",
             ForgeEvent::PrClosed { .. } => "PrClosed",
+            ForgeEvent::MergeConflict { .. } => "MergeConflict",
         }
     }
 }
@@ -157,6 +165,15 @@ pub fn diff_to_events(prev: Option<&PrDetail>, next: &PrDetail, me: &str) -> Vec
         out.push(ForgeEvent::ChecksCompleted {
             pr: pr.clone(),
             conclusion: nc,
+            head_sha: next.head_sha.clone(),
+        });
+    }
+
+    let conflicts =
+        |d: &PrDetail| orochi_core::pr::pr_has_conflicts(d.mergeable, d.mergeable_state.as_deref());
+    if next.state == PrState::Open && conflicts(next) && !conflicts(prev) {
+        out.push(ForgeEvent::MergeConflict {
+            pr: pr.clone(),
             head_sha: next.head_sha.clone(),
         });
     }

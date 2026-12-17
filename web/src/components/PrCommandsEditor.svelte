@@ -10,8 +10,8 @@
 
   const EXAMPLE_URL = 'https://github.com/owner/repo/pull/42';
   let saved = $state<PrCommands | null>(null);
-  let draft = $state<Record<PrCommandKey, string>>({ review: '', re_review: '', respond: '', ci_finished: '' });
-  let els = $state<Record<PrCommandKey, HTMLTextAreaElement | undefined>>({ review: undefined, re_review: undefined, respond: undefined, ci_finished: undefined });
+  let draft = $state<Record<PrCommandKey, string>>({ review: '', re_review: '', respond: '', ci_finished: '', conflicts: '' });
+  let els = $state<Record<PrCommandKey, HTMLTextAreaElement | undefined>>({ review: undefined, re_review: undefined, respond: undefined, ci_finished: undefined, conflicts: undefined });
   let saving = $state(false);
   let error = $state<string | null>(null);
 

@@ -1,6 +1,6 @@
 //! Edit `[pr_commands]` in `config.toml` from a client (`GET`/`PUT /api/config/pr_commands`).
 //!
-//! Only these four keys are writable. The file is edited with `toml_edit`, so comments,
+//! Only these five keys are writable. The file is edited with `toml_edit`, so comments,
 //! ordering and every other key stay as they were; then the config is reloaded.
 
 use crate::error::{ApiError, ApiResult};
@@ -11,7 +11,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// The writable `[pr_commands]` keys.
-pub const PR_COMMAND_KEYS: [&str; 4] = ["review", "re_review", "respond", "ci_finished"];
+pub const PR_COMMAND_KEYS: [&str; 5] =
+    ["review", "re_review", "respond", "ci_finished", "conflicts"];
 
 /// `PUT /api/config/pr_commands` body: the keys to change (absent = unchanged).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -21,6 +22,7 @@ pub struct PrCommandsPatch {
     pub re_review: Option<String>,
     pub respond: Option<String>,
     pub ci_finished: Option<String>,
+    pub conflicts: Option<String>,
 }
 
 impl PrCommandsPatch {
@@ -30,6 +32,7 @@ impl PrCommandsPatch {
             ("re_review", &self.re_review),
             ("respond", &self.respond),
             ("ci_finished", &self.ci_finished),
+            ("conflicts", &self.conflicts),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
@@ -37,13 +40,14 @@ impl PrCommandsPatch {
     }
 }
 
-/// The four values as running now, the defaults, and where they are stored.
+/// The five values as running now, the defaults, and where they are stored.
 #[derive(Debug, Clone, Serialize)]
 pub struct PrCommandsView {
     pub review: String,
     pub re_review: String,
     pub respond: String,
     pub ci_finished: String,
+    pub conflicts: String,
     pub defaults: PrCommandsDefaults,
     /// The config file a `PUT` edits; `null` when the daemon runs without one (then `PUT` is
     /// `409`).
@@ -56,6 +60,7 @@ pub struct PrCommandsDefaults {
     pub re_review: String,
     pub respond: String,
     pub ci_finished: String,
+    pub conflicts: String,
 }
 
 fn view_of(c: &PrCommandsConfig, path: Option<&Path>) -> PrCommandsView {
@@ -65,11 +70,13 @@ fn view_of(c: &PrCommandsConfig, path: Option<&Path>) -> PrCommandsView {
         re_review: c.re_review.clone(),
         respond: c.respond.clone(),
         ci_finished: c.ci_finished.clone(),
+        conflicts: c.conflicts.clone(),
         defaults: PrCommandsDefaults {
             review: d.review,
             re_review: d.re_review,
             respond: d.respond,
             ci_finished: d.ci_finished,
+            conflicts: d.conflicts,
         },
         path: path.map(|p| p.display().to_string()),
     }

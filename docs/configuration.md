@@ -158,14 +158,16 @@ review = "Review this PR"                        # what "Start review" sends; ""
 respond = "Triage review feedback on this PR"
 re_review = "Re-review this PR"
 ci_finished = "CI finished on this PR"           # CI done on a PR whose agent said `waiting`
+conflicts = "This PR has merge conflicts with its base branch"  # my PR starts conflicting
 debounce_secs = 30                      # quiet period: a burst of reviews / pushes on one PR becomes one message (fires at most 4x this after the first)
 ```
 
-`respond`, `re_review` and `ci_finished` become three built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
+`respond`, `re_review`, `ci_finished` and `conflicts` become four built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
 
 - **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task. It never starts one: a PR with no session on this daemon (you may be working on it from another daemon) is left alone. Come back to a session that has already worked through the review.
 - **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you archived is not reopened.
 - **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orochi-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
+- **resolve merge conflicts**: on `MergeConflict` (an open PR you authored starts conflicting with its base: GitHub reports `mergeable: false` or `mergeable_state: "dirty"`), it sends `conflicts` to the PR's open work task, once per head commit. It never starts a task. While this rule is on and the PR has such a task, the conflict is not also a desktop notification ("Your PR needs you"); a PR with no open work task here still notifies you.
 
 An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent with the PR URL as its argument. The command decides what it does; the session's permission mode still applies.
 

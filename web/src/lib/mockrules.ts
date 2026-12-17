@@ -30,7 +30,7 @@ function seedRules(): RuleView[] {
       do: { wake_task: { prompt: 'prompts/ci-triage.md' } },
       warnings: ['wake_task prompt: unknown template variable {{checks.names}}'],
     }),
-    r('broken example', { on: '', error: 'unknown event "ReviewRequestd" (expected one of: ReviewRequested, ReviewSubmitted, CommentAdded, ChecksCompleted, PushedToPr, PrMerged, PrClosed)' }),
+    r('broken example', { on: '', error: 'unknown event "ReviewRequestd" (expected one of: ReviewRequested, ReviewSubmitted, CommentAdded, ChecksCompleted, PushedToPr, PrMerged, PrClosed, MergeConflict)' }),
   ];
 }
 
@@ -50,7 +50,7 @@ function seedFirings(): RuleFiring[] {
 export function createMockRules() {
   const rules: RuleView[] = seedRules();
   const firings: RuleFiring[] = seedFirings();
-  const defaults = { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'Triage review feedback on this PR', ci_finished: 'CI finished on this PR' };
+  const defaults = { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'Triage review feedback on this PR', ci_finished: 'CI finished on this PR', conflicts: 'This PR has merge conflicts with its base branch' };
   const prCommands: PrCommands = { ...defaults, review: '/review-pr', defaults, path: '~/.config/orochi/config.toml' };
   const api: Partial<Api> = {
     async listRules() {

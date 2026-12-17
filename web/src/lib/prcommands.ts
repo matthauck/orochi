@@ -6,6 +6,7 @@ export const PR_COMMAND_FIELDS: { key: PrCommandKey; label: string; help: string
   { key: 're_review', label: 'Re-review', help: 'Sent to your open review session when the PR gets new commits.' },
   { key: 'respond', label: 'Triage review feedback', help: "Sent to your PR's open work session when someone reviews it (never starts one) (and by \"Address feedback\")." },
   { key: 'ci_finished', label: 'CI finished', help: "Sent to your PR's work session when CI finishes, if the agent said it was waiting." },
+  { key: 'conflicts', label: 'Merge conflicts', help: "Sent to your PR's open work session when the PR starts conflicting with its base, instead of a notification." },
 ];
 
 /**

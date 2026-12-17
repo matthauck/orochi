@@ -16,11 +16,11 @@ describe('prMessage', () => {
 
 describe('changedPrCommands', () => {
   const saved: PrCommands = {
-    review: 'Review this PR', re_review: 'Re-review this PR', respond: 'r', ci_finished: 'c',
-    defaults: { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'r', ci_finished: 'c' }, path: '/c.toml',
+    review: 'Review this PR', re_review: 'Re-review this PR', respond: 'r', ci_finished: 'c', conflicts: 'x',
+    defaults: { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'r', ci_finished: 'c', conflicts: 'x' }, path: '/c.toml',
   };
   it('sends only edited keys, trimmed', () => {
-    expect(changedPrCommands(saved, { review: ' Review this PR ', re_review: '/rr', respond: 'r', ci_finished: '' })).toEqual({ re_review: '/rr', ci_finished: '' });
+    expect(changedPrCommands(saved, { review: ' Review this PR ', re_review: '/rr', respond: 'r', ci_finished: '', conflicts: 'x' })).toEqual({ re_review: '/rr', ci_finished: '' });
   });
 });
 
