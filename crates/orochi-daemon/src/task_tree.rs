@@ -79,7 +79,9 @@ impl AppState {
 
     /// Archive `id` and, with `children`, every task under it. Without `force`, nothing is
     /// archived when any of them has unsaved work: the error names each such task. Likewise
-    /// `409 terminal_busy` when a command runs in any of their terminals, unless `kill_terminal`.
+    /// `409 terminal_busy` when a command runs in any of their terminals, unless `kill_terminal`,
+    /// and `409 open_follow_ups` when any of their reports has open follow-ups, unless
+    /// `allow_open_follow_ups`.
     pub(crate) async fn archive_tree(
         self: &Arc<Self>,
         id: &TaskId,
@@ -87,20 +89,25 @@ impl AppState {
         children: bool,
         branch: BranchChoice,
         kill_terminal: bool,
+        allow_open_follow_ups: bool,
     ) -> ApiResult<TaskView> {
+        let kids = if children {
+            self.live_descendants(id).await?
+        } else {
+            Vec::new()
+        };
+        let root = self.store.get_task(id).await?;
+        let all: Vec<&Task> = std::iter::once(&root).chain(kids.iter()).collect();
+        self.check_follow_ups(&all, allow_open_follow_ups).await?;
         if !children {
             return self.archive_task(id, force, branch, kill_terminal).await;
         }
-        let kids = self.live_descendants(id).await?;
-        let root = self.store.get_task(id).await?;
         if branch == BranchChoice::Ask {
-            let all: Vec<&Task> = std::iter::once(&root).chain(kids.iter()).collect();
             self.check_branches_merged(&all).await?;
         }
         if !force {
             self.check_tree_saved(&root, &kids).await?;
         }
-        let all: Vec<&Task> = std::iter::once(&root).chain(kids.iter()).collect();
         self.check_terminals(&all, kill_terminal).await?;
         // Checked above for all of them at once; each archive only applies the answer. With
         // `ask`, a branch that turned unmerged meanwhile is kept.

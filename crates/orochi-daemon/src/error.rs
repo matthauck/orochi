@@ -25,6 +25,10 @@ pub enum ApiError {
     /// client asks the user and retries with `kill_terminal: true`.
     #[error("{0}")]
     TerminalBusy(String),
+    /// 409 `open_follow_ups`: the task's report has follow-ups still open; the client asks the
+    /// user and retries with `allow_open_follow_ups: true`.
+    #[error("{0}")]
+    OpenFollowUps(String),
     #[error("{0}")]
     Internal(String),
     /// The forge or git remote rejected an approved action.
@@ -44,6 +48,7 @@ impl ApiError {
             ApiError::Conflict(_) => "conflict",
             ApiError::BranchUnmerged(_) => "branch_unmerged",
             ApiError::TerminalBusy(_) => "terminal_busy",
+            ApiError::OpenFollowUps(_) => "open_follow_ups",
             ApiError::Internal(_) => "internal",
             ApiError::Upstream(_) => "upstream",
         }
@@ -55,9 +60,10 @@ impl ApiError {
             ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
-            ApiError::Conflict(_) | ApiError::BranchUnmerged(_) | ApiError::TerminalBusy(_) => {
-                StatusCode::CONFLICT
-            }
+            ApiError::Conflict(_)
+            | ApiError::BranchUnmerged(_)
+            | ApiError::TerminalBusy(_)
+            | ApiError::OpenFollowUps(_) => StatusCode::CONFLICT,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Upstream(_) => StatusCode::BAD_GATEWAY,
         }

@@ -43,6 +43,8 @@ Any response can carry a note. Responses wait on the items, marked pending, unti
 
 Follow-ups are not sent: the user marks them `done` or `dismissed`, or starts a task from one (the New Task dialog opens with the follow-up as its prompt, and the follow-up becomes `done` when the task is created).
 
+Archiving a task with follow-ups still open asks first (`409 open_follow_ups`, [api.md](api.md)), so they are not buried with it; the user can archive anyway. A follow-up shared with a parent that stays is not asked about: the parent's report still shows it.
+
 ## Attention
 
 Report items never make a task "need" the user: held items show as a count on the Report tab (and pending responses as a second count), the way pending comments show on the Diff tab. Anything that needs the user right away still goes through `AskUserQuestion` or a permission prompt.

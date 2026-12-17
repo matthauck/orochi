@@ -286,7 +286,7 @@ pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
 fn archive_task_schema() -> Value {
     json!({
         "name": ARCHIVE_TASK_TOOL,
-        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. Nothing is lost: the branch is kept and the user can unarchive. Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
+        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. Nothing is lost: the branch is kept and the user can unarchive. Refused while its report has open follow-ups (only the user can archive it then; tell them). Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
             "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (always asks the user; default false)"},

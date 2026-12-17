@@ -294,7 +294,8 @@ export interface Api {
   /** `children`: archive the tasks grouped under it too. A merged branch is deleted; an */
   /** unmerged one is 409 `branch_unmerged` unless `branch` says to delete or keep it. */
   /** `killTerminal`: stop what still runs in the task's terminal (else `409 terminal_busy`). */
-  archiveTask(id: string, force?: boolean, children?: boolean, branch?: BranchChoice, killTerminal?: boolean): Promise<TaskView>;
+  /** `allowOpenFollowUps`: archive even with follow-ups still open (else `409 open_follow_ups`). */
+  archiveTask(id: string, force?: boolean, children?: boolean, branch?: BranchChoice, killTerminal?: boolean, allowOpenFollowUps?: boolean): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
   deleteTask(id: string, dryRun: boolean): Promise<TaskDeleteSummary>;
   markSeen(id: string): Promise<{ seen_turn: number }>;
@@ -609,8 +610,8 @@ export function createHttpApi(): Api {
     rewind: (id, seq, restore) => req('POST', `/api/tasks/${id}/rewind`, { seq, restore }),
     fork: (id, seq, title) => req('POST', `/api/tasks/${id}/fork`, { ...(seq !== undefined ? { seq } : {}), ...(title ? { title } : {}) }),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
-    archiveTask: (id, force = false, children = false, branch, killTerminal = false) =>
-      req('POST', `/api/tasks/${id}/archive`, { force, ...(children ? { children } : {}), ...(branch ? { branch } : {}), ...(killTerminal ? { kill_terminal: true } : {}) }),
+    archiveTask: (id, force = false, children = false, branch, killTerminal = false, allowOpenFollowUps = false) =>
+      req('POST', `/api/tasks/${id}/archive`, { force, ...(children ? { children } : {}), ...(branch ? { branch } : {}), ...(killTerminal ? { kill_terminal: true } : {}), ...(allowOpenFollowUps ? { allow_open_follow_ups: true } : {}) }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
     deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),
     markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),

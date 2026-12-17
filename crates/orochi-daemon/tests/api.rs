@@ -3649,6 +3649,132 @@ async fn finished_task(e: &Env, rid: &str, prompt: &str, commit: bool, push: boo
     serde_json::to_value(view).unwrap()
 }
 
+/// Store a follow-up in `task`'s report (`source`: a linked row copied from that item).
+async fn follow_up(
+    e: &Env,
+    task: &str,
+    title: &str,
+    status: orochi_core::report::ReportStatus,
+    source: Option<(&str, &orochi_core::ReportItemId)>,
+) -> orochi_core::ReportItemId {
+    use orochi_core::report::{ReportItem, ReportKind, ReportSource};
+    let id = orochi_core::ReportItemId::new();
+    let now = orochi_core::now();
+    e.state
+        .store
+        .insert_report_item(&ReportItem {
+            id: id.clone(),
+            task_id: TaskId(task.to_string()),
+            kind: ReportKind::FollowUp,
+            status,
+            title: title.into(),
+            detail: None,
+            severity: None,
+            refs: vec![],
+            superseded_by: None,
+            source: source.map(|(t, item)| ReportSource {
+                task_id: TaskId(t.to_string()),
+                item_id: item.clone(),
+                title: "kid".into(),
+            }),
+            response: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn archive_asks_before_burying_open_follow_ups() {
+    use orochi_core::report::ReportStatus;
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = finished_task(&e, &rid, "with follow-ups", false, false).await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    follow_up(&e, &tid, "Add a test", ReportStatus::Open, None).await;
+    follow_up(&e, &tid, "Old idea", ReportStatus::Dismissed, None).await;
+
+    let (st, v) = e
+        .post(&format!("/api/tasks/{tid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(v["error"]["code"], "open_follow_ups", "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("Add a test") && !msg.contains("Old idea"),
+        "{msg}"
+    );
+    assert!(e.task(&tid).await["archived_at"].is_null());
+    // The done alias asks too; the bulk archive and retention leave the task alone.
+    let (st, v) = e.post(&format!("/api/tasks/{tid}/done"), json!({})).await;
+    assert_eq!(v["error"]["code"], "open_follow_ups", "{st} {v}");
+    let (st, v) = e.post("/api/tasks/archive_done", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["archived"], 0, "{v}");
+    assert!(e.task(&tid).await["archived_at"].is_null());
+
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/archive"),
+            json!({"allow_open_follow_ups": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert!(v["archived_at"].is_string());
+    // Archiving an archived task again needs no answer.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{tid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+
+    // A follow-up shared with a parent that stays is still in sight there: no question. With
+    // the parent archived too (`children`), it is asked about once more.
+    let top = finished_task(&e, &rid, "top", false, false).await;
+    let top = top["id"].as_str().unwrap().to_string();
+    let kid = finished_task(&e, &rid, "kid", false, false).await;
+    let kid = kid["id"].as_str().unwrap().to_string();
+    let (st, v) = e
+        .req(
+            "PATCH",
+            &format!("/api/tasks/{kid}"),
+            Some(json!({"parent_id": top})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let item = follow_up(&e, &kid, "Drop the old endpoint", ReportStatus::Open, None).await;
+    follow_up(
+        &e,
+        &top,
+        "Drop the old endpoint",
+        ReportStatus::Open,
+        Some((&kid, &item)),
+    )
+    .await;
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{top}/archive"),
+            json!({"children": true}),
+        )
+        .await;
+    assert_eq!(v["error"]["code"], "open_follow_ups", "{st} {v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("\"kid\""),
+        "{v}"
+    );
+    let (st, v) = e
+        .post(&format!("/api/tasks/{kid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    // The parent's linked row is the kid's, not its own: archiving the parent asks nothing.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{top}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+}
+
 #[tokio::test]
 async fn archive_refused_while_running_hidden_and_reversible() {
     let e = setup().await;

@@ -24,7 +24,11 @@
 {#if ui.confirm}
   <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) cancelConfirm(); }}>
     <div class="modal narrow" role="alertdialog" aria-modal="true" aria-labelledby="cd-title" aria-describedby="cd-msg">
-      {#if ui.confirm.terminal}
+      {#if ui.confirm.followUps}
+        <h3 id="cd-title">Archive "{ui.confirm.title}" with open follow-ups?</h3>
+        <p id="cd-msg" class="reason">{ui.confirm.message}</p>
+        <p class="dim">They stay open in the archived task's report. Mark them done or dismissed, or start a task from one, to archive without asking.</p>
+      {:else if ui.confirm.terminal}
         <h3 id="cd-title">Kill the terminal and archive "{ui.confirm.title}"?</h3>
         <p id="cd-msg" class="reason">{ui.confirm.message}</p>
         <p class="dim">Archiving closes the task's terminal: what runs there is stopped (hang-up, then kill).</p>
@@ -35,7 +39,7 @@
       {/if}
       <div class="row">
         <button class="ghost" onclick={cancelConfirm}>Cancel <kbd>esc</kbd></button>
-        <button class="danger" bind:this={btn} onclick={() => void confirmForceArchive()}>{ui.confirm.terminal ? 'Kill and archive' : 'Force archive'} <kbd>y</kbd></button>
+        <button class="danger" bind:this={btn} onclick={() => void confirmForceArchive()}>{ui.confirm.followUps ? 'Archive anyway' : ui.confirm.terminal ? 'Kill and archive' : 'Force archive'} <kbd>y</kbd></button>
       </div>
     </div>
   </div>

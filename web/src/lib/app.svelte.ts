@@ -89,9 +89,9 @@ export const ui = $state({
   confirmReviewRemoval: null as null | { ref: PrRef; team: string | null; choices: string[]; busy: boolean },
   /** In-app confirm dialog (replaces window.confirm). */
   /** `terminal`: the ask is about commands running in the task's terminal (kill them?), not unsaved work. */
-  confirm: null as null | { taskId: string; title: string; message: string; children?: boolean; branch?: BranchChoice; terminal?: boolean; force?: boolean; killTerminal?: boolean },
+  confirm: null as null | { taskId: string; title: string; message: string; children?: boolean; branch?: BranchChoice; terminal?: boolean; followUps?: boolean; force?: boolean; killTerminal?: boolean; allowFollowUps?: boolean },
   /** Archiving a task whose branch is not merged: delete the branch or keep it? */
-  branchPrompt: null as null | { taskId: string; title: string; message: string; children: boolean; force: boolean; killTerminal?: boolean },
+  branchPrompt: null as null | { taskId: string; title: string; message: string; children: boolean; force: boolean; killTerminal?: boolean; allowFollowUps?: boolean },
   /** Archiving a task with tasks grouped under it: archive them too, or only it? */
   archiveGroup: null as null | { taskId: string; title: string; count: number },
   taskId: null as string | null,
@@ -1715,7 +1715,7 @@ export function liveDescendants(taskId: string): TaskView[] {
  * Archive a task. When tasks are grouped under it and `children` is not given, asks first
  * whether to archive them too.
  */
-export async function archiveTask(taskId: string, force = false, children?: boolean, branch?: BranchChoice, killTerminal = false) {
+export async function archiveTask(taskId: string, force = false, children?: boolean, branch?: BranchChoice, killTerminal = false, allowFollowUps = false) {
   if ((store.tasks[taskId]?.archived_at && !force) || finishing[taskId]) return;
   const kids = liveDescendants(taskId);
   if (children === undefined && kids.length) {
@@ -1727,7 +1727,7 @@ export async function archiveTask(taskId: string, force = false, children?: bool
   // (unmerged branch, unsaved work), and the prompt is about tasks the user can still see.
   all.forEach((id) => (finishing[id] = true));
   try {
-    const r = await api.archiveTask(taskId, force, !!children, branch, killTerminal);
+    const r = await api.archiveTask(taskId, force, !!children, branch, killTerminal, allowFollowUps);
     store.tasks[r.id] = r;
     all.forEach(hideTask);
     // The notice waits for the archive to land: a confirm or branch prompt the server asks
@@ -1741,14 +1741,16 @@ export async function archiveTask(taskId: string, force = false, children?: bool
   } catch (e) {
     const title = store.tasks[taskId]?.title ?? taskId;
     if (e instanceof ApiError && e.code === 'branch_unmerged') {
-      ui.branchPrompt = { taskId, title, message: e.message, children: !!children, force, killTerminal };
+      ui.branchPrompt = { taskId, title, message: e.message, children: !!children, force, killTerminal, allowFollowUps };
+    } else if (e instanceof ApiError && e.code === 'open_follow_ups') {
+      ui.confirm = { taskId, title, message: e.message, children: !!children, branch, followUps: true, force, killTerminal };
     } else if (e instanceof ApiError && e.code === 'terminal_busy') {
-      ui.confirm = { taskId, title, message: e.message, children: !!children, branch, terminal: true, force };
+      ui.confirm = { taskId, title, message: e.message, children: !!children, branch, terminal: true, force, allowFollowUps };
     } else if (e instanceof ApiError && e.status === 409 && ui.whoami.scope === 'mobile') {
       // Forcing the archive is not allowed from a mobile client.
       toast(`Archive failed (a forced archive needs the host): ${errMsg(e)}`, 'error');
     } else if (e instanceof ApiError && e.status === 409) {
-      ui.confirm = { taskId, title, message: e.message, children: !!children, branch, killTerminal };
+      ui.confirm = { taskId, title, message: e.message, children: !!children, branch, killTerminal, allowFollowUps };
     } else toast(`Archive failed: ${errMsg(e)}`, 'error');
   } finally {
     all.forEach((id) => delete finishing[id]);
@@ -1759,8 +1761,10 @@ export async function confirmForceArchive() {
   const c = ui.confirm;
   ui.confirm = null;
   if (!c) return;
-  if (c.terminal) await archiveTask(c.taskId, c.force ?? false, c.children ?? false, c.branch, true);
-  else await archiveTask(c.taskId, true, c.children ?? false, c.branch, c.killTerminal ?? false);
+  const allow = c.allowFollowUps ?? false;
+  if (c.followUps) await archiveTask(c.taskId, c.force ?? false, c.children ?? false, c.branch, c.killTerminal ?? false, true);
+  else if (c.terminal) await archiveTask(c.taskId, c.force ?? false, c.children ?? false, c.branch, true, allow);
+  else await archiveTask(c.taskId, true, c.children ?? false, c.branch, c.killTerminal ?? false, allow);
 }
 export const cancelConfirm = () => (ui.confirm = null);
 
@@ -1768,7 +1772,7 @@ export const cancelConfirm = () => (ui.confirm = null);
 export async function answerBranchPrompt(branch: BranchChoice | null) {
   const p = ui.branchPrompt;
   ui.branchPrompt = null;
-  if (p && branch) await archiveTask(p.taskId, p.force, p.children, branch, p.killTerminal ?? false);
+  if (p && branch) await archiveTask(p.taskId, p.force, p.children, branch, p.killTerminal ?? false, p.allowFollowUps ?? false);
 }
 
 /** Answer the "archive the tasks under it too?" prompt (`null` = cancel). */
