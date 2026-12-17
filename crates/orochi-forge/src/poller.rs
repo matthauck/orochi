@@ -260,13 +260,10 @@ impl Poller {
                     && d.author.eq_ignore_ascii_case(&self.me)
                     && matched.contains(*pr)
                     && !to_fetch.contains(pr)
-                    // A queued PR changes state (merged, or kicked out) without a reliable
-                    // `updated_at` bump: look at it every poll.
-                    && (d.merge_queued
-                        || self
-                            .fetched_at
-                            .get(*pr)
-                            .is_none_or(|at| started - *at >= self.mergeable_recheck))
+                    && self
+                        .fetched_at
+                        .get(*pr)
+                        .is_none_or(|at| started - *at >= self.mergeable_recheck)
             })
             .map(|(pr, _)| pr.clone())
             .collect();
