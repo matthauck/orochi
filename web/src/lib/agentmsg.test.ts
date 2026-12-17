@@ -3,7 +3,7 @@ import { agentMessageBody, isMessageTaskTool, messageTaskInput, messageTaskTarge
 
 describe('agent messages', () => {
   it('drops the header orochi wrote for the agent', () => {
-    const text = '[from task "mid" (01ABC), another orochi agent, not the user. Reply with message_task and task_id `01ABC` if it asks you something.]\n\nthe API is ready\n\nsee [docs]';
+    const text = '[from task "mid" (01ABC), another orochi task. Reply with message_task and task_id `01ABC` if it asks you something.]\n\nthe API is ready\n\nsee [docs]';
     expect(agentMessageBody(text)).toBe('the API is ready\n\nsee [docs]');
     expect(agentMessageBody('no header')).toBe('no header');
     expect(agentMessageBody('[unterminated')).toBe('[unterminated');

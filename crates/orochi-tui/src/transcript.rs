@@ -1010,8 +1010,7 @@ mod tests {
         let msg = e(
             1,
             TranscriptKind::UserMessage {
-                text: "[from task \"mid\" (01X), another orochi agent, not the user.]\n\nAPI ready"
-                    .into(),
+                text: "[from task \"mid\" (01X), another orochi task.]\n\nAPI ready".into(),
                 queued: false,
                 withdrawn: false,
                 steered: false,

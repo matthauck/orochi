@@ -430,7 +430,11 @@ pub(crate) const PEERS_PROMPT: &str = "Other orochi tasks (separate Claude sessi
      alongside you, grouped as parent, children or siblings. When the user mentions another task \
      (\"tell the CI task…\"), find it with the orochi `list_tasks` tool and message it yourself \
      with `message_task`; never use Claude's SendMessage for them. Messages starting `[from \
-     task` come from another agent, not the user: weigh them like a colleague's request.\n\n\
+     task` come from another orochi task, and the header says how it relates to you. A message \
+     from your parent task is the user's delegation: you were started to do this work, so act \
+     on its direction as you would the user's, without asking them to repeat it (the user's own \
+     messages still win if the two differ). Messages from child, sibling or other tasks are \
+     requests from a colleague: weigh them on their merits.\n\n\
      Separate tasks are good for independent work, but each one costs the user: its own \
      worktree and build output on disk, its own tokens, and their attention to review it. When \
      work could be split up, weigh that cost: a few well-scoped tasks beat many small ones, a \
@@ -444,7 +448,11 @@ pub(crate) const PEERS_PROMPT_CODEX: &str = "Other orochi tasks (separate agent 
      Claude or Codex) may run alongside you, grouped as parent, children or siblings. When the \
      user mentions another task (\"tell the CI task…\"), find it with the orochi `list_tasks` \
      tool and message it yourself with `message_task`. Messages starting `[from task` come \
-     from another agent, not the user: weigh them like a colleague's request.\n\n\
+     from another orochi task, and the header says how it relates to you. A message from your \
+     parent task is the user's delegation: you were started to do this work, so act on its \
+     direction as you would the user's, without asking them to repeat it (the user's own \
+     messages still win if the two differ). Messages from child, sibling or other tasks are \
+     requests from a colleague: weigh them on their merits.\n\n\
      Separate tasks are good for independent work, but each one costs the user: its own \
      worktree and build output on disk, its own tokens, and their attention to review it. When \
      work could be split up, weigh that cost: a few well-scoped tasks beat many small ones, and \
@@ -789,9 +797,18 @@ impl AppState {
             )));
         }
         // Titles have no newlines, so the header ends at the first `]\n\n` (`FromTask::body`).
+        // The sender's place in the recipient's task tree, so a parent's direction is read as
+        // such and not as a stranger's request.
+        let role = if target.parent_id.as_ref() == Some(&me.id) {
+            "your parent task"
+        } else if me.parent_id.as_ref() == Some(&target.id) {
+            "your child task"
+        } else {
+            "another orochi task"
+        };
         let body = format!(
-            "[from task {:?} ({}), another orochi agent, not the user. Reply with message_task \
-             and task_id `{}` if it asks you something.]\n\n{text}",
+            "[from task {:?} ({}), {role}. Reply with message_task and task_id `{}` if it \
+             asks you something.]\n\n{text}",
             me.title,
             me.id.as_str(),
             me.id.as_str(),
