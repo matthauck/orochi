@@ -3032,6 +3032,7 @@ async fn agents_list_and_message_related_tasks() {
         "{last}"
     );
     assert!(last.starts_with("[from task \"mid\""), "{last}");
+    assert!(last.contains("), your child task."), "{last}");
     assert!(
         last.contains(&mid) && last.ends_with("the API is ready"),
         "{last}"
