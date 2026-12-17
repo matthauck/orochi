@@ -1,8 +1,8 @@
 //! The shared Bazel pool (`docs/build-resources.md`, part 1): one local REAPI executor per host
-//! (NativeLink), supervised here, that every task's Bazel uses in repos whose
-//! `.orochi/repo.toml` sets `[bazel] pool = true`.
+//! (NativeLink), supervised here, that every task's Bazel uses, except in repos
+//! whose `.orochi/repo.toml` sets `[bazel] pool = false`.
 //!
-//! Tasks of such a repo get a `bazel` shim first on `PATH` and `OROCHI_BAZELRC` naming an rc
+//! Tasks of a repo that uses it get a `bazel` shim first on `PATH` and `OROCHI_BAZELRC` naming an rc
 //! this module writes; the shim runs the next `bazel` on `PATH` with `--bazelrc=$OROCHI_BAZELRC`.
 //! The executor starts the first time such a task needs it and stays up until the daemon stops
 //! (restarted with backoff when it exits). Its files live in `<data_dir>/bazel-pool/`.

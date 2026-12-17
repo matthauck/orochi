@@ -700,8 +700,9 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # login_shell = true
 
 ## ---- Shared Bazel pool (docs/build-resources.md) ----
-## Repos with `[bazel] pool = true` in .orochi/repo.toml build through one local executor
-## (NativeLink; install it with `orochi install`), so parallel tasks share the machine.
+## Repos build through one local executor (NativeLink; install it with `orochi install`), so
+## parallel tasks share the machine. A repo opts out with `[bazel] pool = false` in
+## .orochi/repo.toml.
 # [bazel]
 # pool = "local"          # "off", "local" or a remote executor URL (grpc:// or grpcs://)
 # slots = 0               # actions at once; 0 = the number of cores

@@ -34,11 +34,18 @@ pub struct RepoConfig {
 }
 
 /// `.orochi/repo.toml` `[bazel]`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoBazel {
-    /// Route this repo's Bazel builds through the shared pool (`[bazel]` in config.toml).
+    /// Route this repo's Bazel builds through the shared pool (`[bazel]` in config.toml). On
+    /// unless set to false.
     pub pool: bool,
+}
+
+impl Default for RepoBazel {
+    fn default() -> Self {
+        Self { pool: true }
+    }
 }
 
 impl RepoBazel {
