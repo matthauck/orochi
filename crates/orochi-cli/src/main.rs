@@ -486,7 +486,11 @@ enum TaskCommand {
         /// makes the archive fail and names it (an idle shell is closed either way).
         #[arg(long, conflicts_with = "done")]
         kill_terminal: bool,
-        /// Archive every already-finished task instead.
+        /// Archive even though the task's report has follow-ups still open. Without it, open
+        /// follow-ups make the archive fail and name them.
+        #[arg(long, conflicts_with = "done")]
+        allow_open_follow_ups: bool,
+        /// Archive every already-finished task instead (those with open follow-ups stay).
         #[arg(long)]
         done: bool,
         /// With --done: only tasks of this repo (name or id).
@@ -1695,6 +1699,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             force,
             branch,
             kill_terminal,
+            allow_open_follow_ups,
             done,
             repo,
         } => {
@@ -1719,7 +1724,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     "unarchived",
                 )
                 .await?;
-                let mut body = json!({"force": force, "kill_terminal": kill_terminal});
+                let mut body = json!({
+                    "force": force,
+                    "kill_terminal": kill_terminal,
+                    "allow_open_follow_ups": allow_open_follow_ups,
+                });
                 if let Some(b) = &branch {
                     body["branch"] = json!(b);
                 }
@@ -1731,6 +1740,10 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                             e.context("pass --branch delete or --branch keep")
                         } else if !kill_terminal && e.to_string().contains("task's terminal") {
                             e.context("pass --kill-terminal to stop it")
+                        } else if !allow_open_follow_ups
+                            && e.to_string().contains("open follow-ups")
+                        {
+                            e.context("pass --allow-open-follow-ups to archive it anyway")
                         } else {
                             e
                         }

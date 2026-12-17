@@ -501,6 +501,9 @@ struct DoneReq {
     /// Kill what still runs in the task's terminal (absent = `409 terminal_busy`).
     #[serde(default)]
     kill_terminal: bool,
+    /// Archive even with follow-ups still open (absent = `409 open_follow_ups`).
+    #[serde(default)]
+    allow_open_follow_ups: bool,
 }
 
 impl DoneReq {
@@ -538,8 +541,10 @@ pub async fn done(
     let branch = req.branch_choice(&q)?;
     check_mobile_archive(&caller, force, branch)?;
     let kill = req.kill_terminal || flag(&q, "kill_terminal");
+    let follow_ups = req.allow_open_follow_ups || flag(&q, "allow_open_follow_ups");
     Ok(Json(
-        s.archive_task(&TaskId(id), force, branch, kill).await?,
+        s.archive_tree(&TaskId(id), force, false, branch, kill, follow_ups)
+            .await?,
     ))
 }
 
@@ -661,8 +666,9 @@ pub async fn archive(
     let branch = req.branch_choice(&q)?;
     check_mobile_archive(&caller, force, branch)?;
     let kill = req.kill_terminal || flag(&q, "kill_terminal");
+    let follow_ups = req.allow_open_follow_ups || flag(&q, "allow_open_follow_ups");
     Ok(Json(
-        s.archive_tree(&TaskId(id), force, children, branch, kill)
+        s.archive_tree(&TaskId(id), force, children, branch, kill, follow_ups)
             .await?,
     ))
 }

@@ -274,8 +274,17 @@ impl AppState {
                 }
             }
         }
-        // The user's terminal is theirs alone: an agent never stops what runs in it.
+        // Open follow-ups are the user's to mark done or dismissed: an agent never buries them.
         let all: Vec<&orochi_core::Task> = std::iter::once(&target).chain(kids.iter()).collect();
+        self.check_follow_ups(&all, false)
+            .await
+            .map_err(|e| match e {
+                ApiError::OpenFollowUps(m) => ApiError::OpenFollowUps(format!(
+                    "{m}. Only the user can archive it with open follow-ups; tell them instead"
+                )),
+                e => e,
+            })?;
+        // The user's terminal is theirs alone: an agent never stops what runs in it.
         self.check_terminals(&all, false)
             .await
             .map_err(|e| match e {
@@ -314,6 +323,7 @@ impl AppState {
             req.force,
             req.children,
             crate::branch_cleanup::BranchChoice::Keep,
+            false,
             false,
         )
         .await?;

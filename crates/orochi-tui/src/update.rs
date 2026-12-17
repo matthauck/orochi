@@ -74,17 +74,27 @@ pub enum Msg {
     },
     /// Dry-run summary of deleting a task: opens the confirm overlay.
     DeletePreview(Box<orochi_core::TaskDeleteSummary>),
-    /// Archiving needs `force` (unsaved work); `branch` is the branch answer given so far.
+    /// Archiving needs `force` (unsaved work); `branch` and `follow_ups` are the answers given
+    /// so far.
     ArchiveConflict {
         task: String,
         message: String,
         branch: Option<String>,
+        follow_ups: bool,
     },
     /// Archiving would leave an unmerged branch (`409 branch_unmerged`): delete or keep it?
     ArchiveBranchUnmerged {
         task: String,
         message: String,
         force: bool,
+        follow_ups: bool,
+    },
+    /// The task's report has follow-ups still open (`409 open_follow_ups`): archive anyway?
+    ArchiveFollowUps {
+        task: String,
+        message: String,
+        force: bool,
+        branch: Option<String>,
     },
     TaskCreated(Box<TaskView>),
     /// A task's full comment list (replaces what we hold).
@@ -171,10 +181,12 @@ pub enum Effect {
     },
     /// Finish (stop the agent, free the worktree) and archive; `force` discards unsaved work.
     /// `branch`: `delete` / `keep` for an unmerged branch (`None` = the daemon asks).
+    /// `follow_ups`: archive even with open follow-ups (`false` = the daemon asks).
     Archive {
         task: String,
         force: bool,
         branch: Option<String>,
+        follow_ups: bool,
     },
     Unarchive(String),
     /// Dry-run delete: fetch the summary for the confirm overlay.
@@ -402,6 +414,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             task,
             message,
             branch,
+            follow_ups,
         } => {
             m.overlay = Some(Overlay::Confirm {
                 title: "Force archive?".into(),
@@ -410,13 +423,34 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                     String::new(),
                     "Forcing discards uncommitted changes and unpushed commits.".into(),
                 ],
-                action: ConfirmAction::ForceArchive(task, branch),
+                action: ConfirmAction::ForceArchive(task, branch, follow_ups),
+            });
+        }
+        Msg::ArchiveFollowUps {
+            task,
+            message,
+            force,
+            branch,
+        } => {
+            m.overlay = Some(Overlay::Confirm {
+                title: "Archive with open follow-ups?".into(),
+                lines: vec![
+                    message,
+                    String::new(),
+                    "They stay open in the archived task's report.".into(),
+                ],
+                action: ConfirmAction::ArchiveFollowUps {
+                    task,
+                    force,
+                    branch,
+                },
             });
         }
         Msg::ArchiveBranchUnmerged {
             task,
             message,
             force,
+            follow_ups,
         } => {
             m.overlay = Some(Overlay::Confirm {
                 title: "Branch not merged".into(),
@@ -427,7 +461,11 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                      from the task's latest snapshot."
                         .into(),
                 ],
-                action: ConfirmAction::ArchiveBranch { task, force },
+                action: ConfirmAction::ArchiveBranch {
+                    task,
+                    force,
+                    follow_ups,
+                },
             });
         }
         Msg::Comments { task, list } => {
@@ -1695,6 +1733,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                     task: t,
                     force: false,
                     branch: None,
+                    follow_ups: false,
                 });
             }
         }
@@ -1712,6 +1751,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                         task: t,
                         force: false,
                         branch: None,
+                        follow_ups: false,
                     });
                 }
             }
@@ -2739,11 +2779,17 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 if matches!(action, ConfirmAction::ArchiveBranch { .. }) =>
             {
                 let delete = is_char(&k) == Some('d');
-                if let ConfirmAction::ArchiveBranch { task, force } = action {
+                if let ConfirmAction::ArchiveBranch {
+                    task,
+                    force,
+                    follow_ups,
+                } = action
+                {
                     fx.push(Effect::Archive {
                         task,
                         force,
                         branch: Some(if delete { "delete" } else { "keep" }.into()),
+                        follow_ups,
                     });
                 }
             }
@@ -2756,10 +2802,21 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 })
             }
             (Some('y'), _) | (_, KeyCode::Enter) => match action {
-                ConfirmAction::ForceArchive(t, branch) => fx.push(Effect::Archive {
+                ConfirmAction::ForceArchive(t, branch, follow_ups) => fx.push(Effect::Archive {
                     task: t,
                     force: true,
                     branch,
+                    follow_ups,
+                }),
+                ConfirmAction::ArchiveFollowUps {
+                    task,
+                    force,
+                    branch,
+                } => fx.push(Effect::Archive {
+                    task,
+                    force,
+                    branch,
+                    follow_ups: true,
                 }),
                 ConfirmAction::ArchiveBranch { .. } => {}
                 ConfirmAction::DeleteTask(t) => fx.push(Effect::Delete(t)),
@@ -3555,14 +3612,47 @@ pub(crate) mod tests {
                 task: "T1".into(),
                 message: "unpushed commits (2)".into(),
                 branch: Some("keep".into()),
+                follow_ups: true,
             },
         );
         assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
         let fx = press(&mut m, "y");
         assert!(matches!(
             &fx[..],
-            [Effect::Archive { force: true, task, branch: Some(b) }] if task == "T1" && b == "keep"
+            [Effect::Archive { force: true, task, branch: Some(b), follow_ups: true }]
+                if task == "T1" && b == "keep"
         ));
+    }
+
+    #[test]
+    fn archive_with_open_follow_ups_asks_first() {
+        for (keys, want) in [("y", true), ("enter", true), ("esc", false)] {
+            let mut m = sample_model();
+            update(
+                &mut m,
+                Msg::ArchiveFollowUps {
+                    task: "T1".into(),
+                    message: "open follow-ups in \"T\": \"Add a test\"".into(),
+                    force: false,
+                    branch: None,
+                },
+            );
+            assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
+            let fx = press(&mut m, keys);
+            if want {
+                assert!(
+                    matches!(
+                        &fx[..],
+                        [Effect::Archive { task, force: false, branch: None, follow_ups: true }]
+                            if task == "T1"
+                    ),
+                    "{keys}: {fx:?}"
+                );
+            } else {
+                assert!(fx.is_empty(), "{keys}: {fx:?}");
+            }
+            assert!(m.overlay.is_none(), "{keys}");
+        }
     }
 
     #[test]
@@ -3580,6 +3670,7 @@ pub(crate) mod tests {
                     task: "T1".into(),
                     message: "branch x: 1 unpushed commit".into(),
                     force: false,
+                    follow_ups: false,
                 },
             );
             assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
@@ -3588,7 +3679,7 @@ pub(crate) mod tests {
                 Some(w) => assert!(
                     matches!(
                         &fx[..],
-                        [Effect::Archive { task, force: false, branch: Some(b) }]
+                        [Effect::Archive { task, force: false, branch: Some(b), .. }]
                             if task == "T1" && b == w
                     ),
                     "{keys}: {fx:?}"
@@ -4292,7 +4383,7 @@ pub(crate) mod tests {
         press(&mut m, "enter");
         let fx = press(&mut m, "space A");
         assert!(
-            matches!(&fx[..], [Effect::Archive { task: t, force: false, branch: None }] if t == "T1")
+            matches!(&fx[..], [Effect::Archive { task: t, force: false, branch: None, .. }] if t == "T1")
         );
         let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));

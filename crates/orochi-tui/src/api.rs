@@ -400,10 +400,14 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             task,
             force,
             branch,
+            follow_ups,
         } => {
             let mut body = json!({"force": force});
             if let Some(b) = &branch {
                 body["branch"] = json!(b);
+            }
+            if follow_ups {
+                body["allow_open_follow_ups"] = json!(true);
             }
             let (status, v) = env
                 .client
@@ -419,21 +423,26 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let code = v.pointer("/error/code").and_then(Value::as_str);
             match status {
                 200..=299 => note("archived (unarchive from the archived list: g a, then U)"),
-                409 if v.pointer("/error/code").and_then(Value::as_str)
-                    == Some("branch_unmerged") =>
-                {
-                    Ok(vec![Msg::ArchiveBranchUnmerged {
-                        task,
-                        message: msg,
-                        force,
-                    }])
-                }
+                409 if code == Some("branch_unmerged") => Ok(vec![Msg::ArchiveBranchUnmerged {
+                    task,
+                    message: msg,
+                    force,
+                    follow_ups,
+                }]),
+                409 if code == Some("open_follow_ups") => Ok(vec![Msg::ArchiveFollowUps {
+                    task,
+                    message: msg,
+                    force,
+                    branch,
+                }]),
                 409 => Ok(vec![Msg::ArchiveConflict {
                     task,
                     message: msg,
                     branch,
+                    follow_ups,
                 }]),
                 s => Err(anyhow!(
                     "{} (HTTP {s})",

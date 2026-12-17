@@ -8,6 +8,7 @@ use crate::branch_cleanup::BranchChoice;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orochi_core::event::TaskView;
+use orochi_core::report::{ReportKind, ReportStatus};
 use orochi_core::{
     now, BranchAction, BranchOutcome, Event, RepoId, Task, TaskDeleteSummary, TaskId,
 };
@@ -73,6 +74,53 @@ impl AppState {
         Ok(view)
     }
 
+    /// `409 open_follow_ups` naming each of `tasks` (not yet archived) whose report has follow-ups
+    /// still open, unless `allow`. A follow-up shared with a parent that stays (not in `tasks`, not
+    /// archived) is not counted: its linked row there still shows it.
+    pub(crate) async fn check_follow_ups(&self, tasks: &[&Task], allow: bool) -> ApiResult<()> {
+        if allow {
+            return Ok(());
+        }
+        let mut open = Vec::new();
+        for t in tasks.iter().filter(|t| t.archived_at.is_none()) {
+            let mut titles = Vec::new();
+            for it in self.store.list_report(&t.id).await? {
+                if it.kind != ReportKind::FollowUp
+                    || it.status != ReportStatus::Open
+                    || it.source.is_some()
+                {
+                    continue;
+                }
+                let mut kept_up = false;
+                for l in self.store.linked_report_items(&it.id).await? {
+                    if tasks.iter().any(|o| o.id == l.task_id) {
+                        continue;
+                    }
+                    if let Ok(p) = self.store.get_task(&l.task_id).await {
+                        if p.archived_at.is_none() {
+                            kept_up = true;
+                            break;
+                        }
+                    }
+                }
+                if !kept_up {
+                    titles.push(format!("{:?}", it.title));
+                }
+            }
+            if !titles.is_empty() {
+                open.push(format!("{:?}: {}", t.title, titles.join(", ")));
+            }
+        }
+        if open.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiError::OpenFollowUps(format!(
+                "open follow-ups in {}",
+                open.join("; ")
+            )))
+        }
+    }
+
     /// Bring a task back: clears `archived_at` and `done_at`. It has no slot and no live
     /// session; the next message re-leases a worktree on its branch and starts the agent again.
     pub async fn unarchive_task(self: &Arc<Self>, id: &TaskId) -> ApiResult<TaskView> {
@@ -118,7 +166,8 @@ impl AppState {
     }
 
     /// Archive every done, not yet archived task (optionally of one repo); `done_before`
-    /// restricts to tasks done at or before that time (retention). Returns the archived ids.
+    /// restricts to tasks done at or before that time (retention). Tasks with open follow-ups
+    /// are left alone. Returns the archived ids.
     pub async fn archive_done_tasks(
         self: &Arc<Self>,
         repo_id: Option<&RepoId>,
@@ -139,6 +188,10 @@ impl AppState {
         for t in tasks {
             let Some(done) = t.done_at else { continue };
             if done_before.is_some_and(|c| done > c) {
+                continue;
+            }
+            // Open follow-ups wait for the user: archiving would bury them.
+            if self.check_follow_ups(&[&t], false).await.is_err() {
                 continue;
             }
             // A done task has no terminal (finishing closed it), so nothing is killed here.
