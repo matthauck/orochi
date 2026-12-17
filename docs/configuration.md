@@ -218,13 +218,13 @@ orochi install                  # prebuilt release binary, checked against a pin
 orochi install --from-source    # or build the same version with `cargo install` (Intel Macs; needs Rust 1.97.1+)
 ```
 
-The web UI shows a "Bazel pool: install" chip, and the palette an "install executor" command, when a repo enables the pool and no executor is installed; `orochi doctor` reports it too. Until it is installed, Bazel in those repos runs as it would without orochi.
+The web UI shows a "Bazel pool: install" chip, and the palette an "install executor" command, when no executor is installed; `orochi doctor` reports it too. Until it is installed, Bazel in those repos runs as it would without orochi.
 
-**Enable it per repo** in `<repo>/.orochi/repo.toml`:
+**It is on for every repo.** To opt a repo out, set this in `<repo>/.orochi/repo.toml`:
 
 ```toml
 [bazel]
-pool = true
+pool = false
 ```
 
 Tasks of that repo then get a `bazel` shim first on `PATH` (agent sessions, `!` commands, the terminal). It runs the next `bazel` on `PATH` (bazelisk or Bazel) with `--bazelrc=<data_dir>/bazel-pool/orochi.bazelrc`, read after the repo's own rc files, which sets `--remote_executor`, `--remote_download_minimal`, `--remote_local_fallback` (builds go local if the pool is down), `--jobs`, and the Bazel server's idle timeout and heap cap. The repo's `.bazelrc` is not touched, and flags on the command line still win. Actions run in the executor's worker with only their declared inputs, but without Bazel's own sandbox; tests that need the network or local services need `no-remote` / `local` tags.

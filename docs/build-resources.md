@@ -21,7 +21,7 @@ Parts 1 and 2 stop oversubscription where it starts, in the build tools. Parts 3
 - **No agent cooperation.** Agents run `bazel` and `cargo` as usual; orochi wires them.
 - **Protect the host.** Parallel builds must not exhaust memory or disk.
 - **macOS and Linux.** Every part except the cgroups works on both.
-- **Opt-in where behaviour changes.** The Bazel pool is enabled per repo; a repo that does not work under remote execution keeps building as today.
+- **Opt-out where behaviour changes.** The Bazel pool is on for every repo; one that does not work under remote execution sets `pool = false` and keeps building as today.
 
 ## Non-goals
 
@@ -61,12 +61,12 @@ In an Ubuntu VM with 9 cores and systemd user scopes (no root):
 
 ### The executor
 
-The daemon starts and supervises one executor process per host while any repo has the pool enabled:
+The daemon starts and supervises one executor process per host while any repo uses the pool:
 
 - **Workers:** one local worker; in-flight actions capped at `slots` (default: the number of cores).
 - **Store:** under the data dir (`<data_dir>/bazel-pool/`), with an eviction cap (`store_max_gb`). Action cache and CAS are filesystem stores; the worker hardlinks inputs from the CAS.
 - **Listening:** 127.0.0.1 on a port orochi picks and records (NativeLink has no Unix-socket listener). It is unauthenticated: any local process of the same user can submit actions, which is no more than that user can already run.
-- **Lifecycle:** started when a task of a repo that enables the pool first needs it, restarted on crash with backoff, stopped on daemon stop. Its state is shown in the UI (and queue depth later, from the executor's metrics). On Linux it runs in its own systemd scope (part 3), outside the daemon's cgroup.
+- **Lifecycle:** started when a task of a repo using the pool first needs it, restarted on crash with backoff, stopped on daemon stop. Its state is shown in the UI (and queue depth later, from the executor's metrics). On Linux it runs in its own systemd scope (part 3), outside the daemon's cgroup.
 
 ### Executor choice
 
@@ -84,7 +84,7 @@ Neither route bundles NativeLink with orochi or links it into orochi's binary: t
 
 How users find out:
 
-- **When it is missing:** if a repo enables the pool and no executor is found, the daemon does not fail. Builds use the fallback sizing (see below), and the UI shows a notice on the repo ("Bazel pool: executor not installed") whose action runs the install. The command palette has the same entry ("Bazel pool: install executor"), and `orochi doctor` reports the pool's state and prints the install command.
+- **When it is missing:** if a repo uses the pool and no executor is found, the daemon does not fail. Builds use the fallback sizing (see below), and the UI shows a notice on the repo ("Bazel pool: executor not installed") whose action runs the install. The command palette has the same entry ("Bazel pool: install executor"), and `orochi doctor` reports the pool's state and prints the install command.
 - **In the docs:** `docs/configuration.md` gets a "Bazel pool" section with the steps above, and `orochi repo` / the repo settings link to it.
 - **Never silently:** orochi never downloads the executor on its own, since that would fetch third-party code under a non-OSI license without the user asking.
 
@@ -104,7 +104,7 @@ orochi must not edit the repo's `.bazelrc`. Instead:
   startup --host_jvm_args=-Xmx<server_heap>
   ```
 
-- **Fallback sizing.** With the pool off, not installed or down, a repo that enables it still gets the shim, and the rc keeps only the server limits. For every run the shim writes `<data_dir>/bazel-pool/run/<pid>.rc`: the rc's lines plus `build --local_resources=cpu=HOST_CPUS*1/n` and `memory=HOST_RAM*0.67/n`, where n counts the runs whose file is there and whose shim is still alive, itself included (stale files are removed). It passes that file as the one `--bazelrc` (several `--bazelrc` flags need a recent Bazel; a new path each time does not restart the server, checked) and deletes it when the build ends. This is the measured "each `--jobs=2`" row: it avoids the overload without the pool's other benefits. With the pool serving, the same share bounds only what runs locally: `no-remote` actions, and the local fallback if the pool goes down mid-build (checked: with the executor's port closed, all 49 actions of the sample ran locally and the build succeeded).
+- **Fallback sizing.** With the pool off, not installed or down, a repo that uses it still gets the shim, and the rc keeps only the server limits. For every run the shim writes `<data_dir>/bazel-pool/run/<pid>.rc`: the rc's lines plus `build --local_resources=cpu=HOST_CPUS*1/n` and `memory=HOST_RAM*0.67/n`, where n counts the runs whose file is there and whose shim is still alive, itself included (stale files are removed). It passes that file as the one `--bazelrc` (several `--bazelrc` flags need a recent Bazel; a new path each time does not restart the server, checked) and deletes it when the build ends. This is the measured "each `--jobs=2`" row: it avoids the overload without the pool's other benefits. With the pool serving, the same share bounds only what runs locally: `no-remote` actions, and the local fallback if the pool goes down mid-build (checked: with the executor's port closed, all 49 actions of the sample ran locally and the build succeeded).
 
 ### Bazel servers and disk
 
@@ -209,7 +209,7 @@ Per repo, in `.orochi/repo.toml`:
 
 ```toml
 [bazel]
-pool = true               # the Bazel pool is used only where enabled
+pool = false              # opt a repo out of the Bazel pool (on by default)
 
 [jobserver]
 enabled = false           # opt a repo out of the jobserver
@@ -218,7 +218,7 @@ enabled = false           # opt a repo out of the jobserver
 ## Risks and open questions
 
 - **Bazel toolchains.** The test used only `python3` genrules. Real C++ and Java toolchains need checking under remote execution on the same host: autoconfigured toolchains use absolute paths, which should resolve on the same machine. Apple / Xcode rules are the biggest unknown.
-- **Weaker sandboxing in the pool.** Actions run in the worker's directory with only their declared inputs present, but without Bazel's own sandbox (`darwin-sandbox`, `linux-sandbox`), so they can still read absolute paths elsewhere. A non-hermetic action can produce a result that depends on the host, and the shared action cache then serves it to every worktree. Mitigation: per-repo opt-in.
+- **Weaker sandboxing in the pool.** Actions run in the worker's directory with only their declared inputs present, but without Bazel's own sandbox (`darwin-sandbox`, `linux-sandbox`), so they can still read absolute paths elsewhere. A non-hermetic action can produce a result that depends on the host, and the shared action cache then serves it to every worktree. Mitigation: per-repo opt-out.
 - **Bazel tests.** `bazel test` actions run in the pool too. Tests that need the network, a display or local services need `no-remote` / `local` tags, or a repo-level `--strategy` override.
 - **Pool down.** `--remote_local_fallback` keeps builds working, but the overload returns until the daemon restarts the executor.
 - **Executor install.** A separate install under a non-OSI license; orochi only installs it on request.
@@ -227,7 +227,7 @@ enabled = false           # opt a repo out of the jobserver
 
 ## Phases
 
-1. **Bazel pool:** supervise the executor, `orochi install` and a `doctor` check, the `bazel` shim and generated rc, per-repo opt-in, executor state in the UI.
+1. **Bazel pool:** supervise the executor, `orochi install` and a `doctor` check, the `bazel` shim and generated rc, per-repo opt-out, executor state in the UI.
 2. **Jobserver:** the broker, per-session pipes and `MAKEFLAGS` for cargo, make and ninja.
 3. **Bazel hygiene:** shut down idle Bazel servers, delete output bases on slot release, enforce the store cap, fallback sizing when the pool is off or down.
 4. **Per-session cgroups (Linux).**
