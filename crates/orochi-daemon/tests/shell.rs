@@ -551,7 +551,29 @@ while True:
 
 /// Turn the shared Bazel pool on for `repo` in its `.orochi/repo.toml`.
 async fn enable_pool(e: &Env, repo: &str) {
-    append_repo_toml(e, repo, "\n[bazel]\npool = true\n").await;
+    set_repo_toml_pool(e, repo, true).await;
+}
+
+/// Set `[bazel] pool` in `repo`'s `.orochi/repo.toml`, replacing an earlier value.
+async fn set_repo_toml_pool(e: &Env, repo: &str, on: bool) {
+    let (_, list) = e.get("/api/repos").await;
+    let root = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == repo)
+        .unwrap()["root_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = Path::new(&root).join(".orochi/repo.toml");
+    let toml = std::fs::read_to_string(&path).unwrap();
+    let toml = if toml.contains("[bazel]") {
+        toml.replace(&format!("pool = {}", !on), &format!("pool = {on}"))
+    } else {
+        format!("{toml}\n[bazel]\npool = {on}\n")
+    };
+    std::fs::write(&path, toml).unwrap();
 }
 
 async fn append_repo_toml(e: &Env, repo: &str, extra: &str) {
@@ -585,15 +607,17 @@ async fn pool_state(e: &Env, want: &str, within: Duration) -> Value {
 }
 
 #[tokio::test]
-async fn bazel_pool_wires_tasks_of_repos_that_enable_it() {
+async fn bazel_pool_wires_tasks_of_repos_that_use_it() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = fake_shell(tmp.path(), "fake-nativelink", FAKE_EXECUTOR);
     let e = setup(|c| c.bazel.executor = exe.clone()).await;
     e.state.enable_bazel_pool();
     let repo = e.repo().await;
+    // On by default; this repo opts out first.
+    set_repo_toml_pool(&e, &repo, false).await;
     let (tid, _) = e.task(&repo).await;
 
-    // Not enabled for the repo yet: Bazel runs as without orochi.
+    // Opted out: Bazel runs as without orochi.
     let s = pool_state(&e, "idle", Duration::from_secs(5)).await;
     assert_eq!(s["mode"], "local");
     assert_eq!(s["executor"], exe.as_str());
