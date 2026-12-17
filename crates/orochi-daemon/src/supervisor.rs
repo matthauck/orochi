@@ -266,6 +266,10 @@ impl AppState {
             if let Some(p) = spec.append_system_prompt.as_mut() {
                 p.push_str("\n\n");
                 p.push_str(peers);
+                if crate::bazel_pool::uses_pool(&repo.root_path, cwd) {
+                    p.push_str("\n\n");
+                    p.push_str(crate::bazel_pool::BAZEL_PROMPT);
+                }
             }
             if codex {
                 // Claude Code loads CLAUDE.md / CLAUDE.local.md itself; Codex only knows

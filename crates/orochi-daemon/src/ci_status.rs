@@ -93,12 +93,22 @@ impl AppState {
         }
         let mut last_nudge: Option<Instant> = None;
         let mut refetched = false;
+        // The head the mirror shows, and since when this call has seen it: the grace before
+        // "no checks" is believed runs from there, not from the call's start.
+        let mut head = HeadWatch::default();
+        // Without `sha`: the commit to wait for, worked out once per mirrored head.
+        let mut implied: Option<(String, Option<String>)> = None;
         loop {
             let detail = self.mirrored_pr(&key).await?;
             let waited = start.elapsed();
             let out_of_time = waited >= wait;
             if let Some(d) = &detail {
-                let (settled, on_sha) = settled(d, sha, expect, waited, out_of_time);
+                let seen = head.seen(&d.head_sha);
+                if sha.is_none() && implied.as_ref().is_none_or(|(h, _)| *h != d.head_sha) {
+                    implied = Some((d.head_sha.clone(), pushed_head(&repo, d).await));
+                }
+                let sha = sha.or(implied.as_ref().and_then(|(_, w)| w.as_deref()));
+                let (settled, on_sha) = settled(d, sha, expect, seen, out_of_time);
                 // The mirror may predate a re-run of the failed check (no hint came for it):
                 // read the PR from the forge once before reporting a failure.
                 if settled && d.checks.failed > 0 && !refetched {
@@ -190,7 +200,12 @@ impl AppState {
                 let waited = start.elapsed();
                 let mut v = match self.mirrored_pr(&key).await? {
                     Some(d) => {
-                        let (settled, on_sha) = settled(&d, sha, expect, waited, false);
+                        let seen = head.seen(&d.head_sha);
+                        let sha = sha.or(implied
+                            .as_ref()
+                            .filter(|(h, _)| *h == d.head_sha)
+                            .and_then(|(_, w)| w.as_deref()));
+                        let (settled, on_sha) = settled(&d, sha, expect, seen, false);
                         render(&d, settled, on_sha, sha, expect, waited)
                     }
                     None => json!({"settled": false, "waiting_for_sha": sha}),
@@ -359,12 +374,54 @@ fn expected_passed(d: &PrDetail, expect: &[String]) -> bool {
         && matched.iter().any(|i| i.status == CheckStatus::Passed)
 }
 
+/// The PR head a wait has seen, and since when.
+#[derive(Default)]
+struct HeadWatch(Option<(String, Instant)>);
+
+impl HeadWatch {
+    /// How long `head` has been the mirrored head during this call (zero when it just changed).
+    fn seen(&mut self, head: &str) -> Duration {
+        match &self.0 {
+            Some((h, t)) if h == head => t.elapsed(),
+            _ => {
+                self.0 = Some((head.to_string(), Instant::now()));
+                Duration::ZERO
+            }
+        }
+    }
+}
+
+/// For a call without `sha`: the commit last pushed to the PR's branch from this clone
+/// (`refs/remotes/origin/<branch>` in the bare repo, which a push updates), when the mirror
+/// still shows an older one. "Older" means a commit this clone has and its branch has moved on
+/// from; a head the clone has never seen was pushed by someone else, so the mirror is trusted.
+/// `None` when the mirror is current, the head is in a fork, or git cannot tell.
+async fn pushed_head(repo: &Repo, d: &PrDetail) -> Option<String> {
+    if let (Some(h), Some(f)) = (d.head_repo.as_deref(), repo.full_name.as_deref()) {
+        if !h.eq_ignore_ascii_case(f) {
+            return None;
+        }
+    }
+    let bare = &repo.bare_path;
+    let refname = format!("refs/remotes/origin/{}", d.head_ref);
+    let local = orochi_git::ref_commit(bare, &refname).await.ok()??;
+    if local == d.head_sha {
+        return None;
+    }
+    let known = orochi_git::resolve_commit_sha(bare, &d.head_sha)
+        .await
+        .ok()?
+        .is_some();
+    known.then_some(local)
+}
+
 /// Whether the checks of `d` have settled, and whether `d` is the commit the caller pushed.
+/// `seen`: how long `d`'s head has been in view, for the grace before "no checks" counts.
 fn settled(
     d: &PrDetail,
     sha: Option<&str>,
     expect: &[String],
-    waited: Duration,
+    seen: Duration,
     out_of_time: bool,
 ) -> (bool, bool) {
     let on_sha = sha.is_none_or(|s| !s.trim().is_empty() && d.head_sha.starts_with(s.trim()));
@@ -380,7 +437,7 @@ fn settled(
                 || (complete
                     && (c.is_terminal()
                         || (c == ChecksConclusion::None
-                            && (waited >= NO_CHECKS_GRACE || out_of_time))))));
+                            && (seen >= NO_CHECKS_GRACE || out_of_time))))));
     (settled, on_sha)
 }
 
@@ -459,14 +516,22 @@ fn render(
             c.pending, c.total
         )
     } else {
+        // Without `expect_checks` a pass (or "no checks") may be only the checks that had
+        // registered by then: say so, since agents tend to take it as final.
+        let unchecked = if expect.iter().all(|e| e.trim().is_empty()) {
+            " No `expect_checks` given, so checks that had not started yet are not counted: if \
+             the PR has more, call again with `expect_checks` naming the ones that gate it."
+        } else {
+            ""
+        };
         match c.conclusion {
-            ChecksConclusion::Success => format!("CI passed ({} checks).", c.total),
+            ChecksConclusion::Success => format!("CI passed ({} checks).{unchecked}", c.total),
             ChecksConclusion::Failure => format!(
                 "CI failed: {}. Read the failing check's log (`gh run view --log-failed`, or its \
                  url) and fix it.",
                 c.failed_names.join(", ")
             ),
-            _ => "The PR has no checks.".to_string(),
+            _ => format!("The PR has no checks.{unchecked}"),
         }
     };
     json!({
@@ -694,6 +759,10 @@ mod tests {
         assert!(v["message"].as_str().unwrap().contains("CodeQL"), "{v}");
         // Without `expect_checks` it still waits for everything.
         assert!(!settled(&d, None, &[], S, false).0);
+        assert!(!v["message"]
+            .as_str()
+            .unwrap()
+            .contains("No `expect_checks`"));
         // A skipped expected check alone is not a pass.
         d.checks.items[0].status = CheckStatus::Skipped;
         d.checks.items[1].status = CheckStatus::Skipped;
@@ -710,5 +779,81 @@ mod tests {
         assert!(!settled(&none, None, &expect, NO_CHECKS_GRACE, true).0);
         // Blank entries expect nothing.
         assert!(settled(&none, None, &[" ".to_string()], NO_CHECKS_GRACE, false).0);
+    }
+
+    #[test]
+    fn head_watch_restarts_the_clock_when_the_head_changes() {
+        let mut h = HeadWatch::default();
+        assert_eq!(h.seen("a"), Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(h.seen("a") > Duration::ZERO);
+        assert_eq!(h.seen("b"), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn without_sha_a_stale_mirror_waits_for_the_pushed_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join(".bare");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&bare)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&["init", "--bare", "-q"]);
+        let tree = git(&["hash-object", "-t", "tree", "-w", "--stdin"]);
+        let old = git(&["commit-tree", &tree, "-m", "old"]);
+        let new = git(&["commit-tree", &tree, "-m", "new"]);
+        git(&["update-ref", "refs/remotes/origin/feat", &new]);
+        let repo = Repo {
+            id: "r".into(),
+            name: "r".into(),
+            full_name: Some("o/r".into()),
+            root_path: dir.path().into(),
+            bare_path: bare.clone(),
+            remote_url: String::new(),
+            default_branch: "main".into(),
+            forge_id: None,
+            pool_size: 1,
+            created_at: chrono::Utc::now(),
+            clone: None,
+        };
+        let mut d = detail(ChecksConclusion::Success, &old);
+        d.head_ref = "feat".into();
+        d.head_repo = Some("O/R".into());
+        // The mirror still shows the commit the push replaced: wait for the pushed one.
+        assert_eq!(pushed_head(&repo, &d).await.as_deref(), Some(new.as_str()));
+        // It caught up.
+        d.head_sha = new.clone();
+        assert_eq!(pushed_head(&repo, &d).await, None);
+        // A head this clone never had came from someone else's push: trust the mirror.
+        d.head_sha = "0123456789abcdef0123456789abcdef01234567".into();
+        assert_eq!(pushed_head(&repo, &d).await, None);
+        // A fork's branch is not this clone's.
+        d.head_sha = old;
+        d.head_repo = Some("fork/r".into());
+        assert_eq!(pushed_head(&repo, &d).await, None);
+    }
+
+    #[test]
+    fn a_pass_without_expected_checks_says_more_may_come() {
+        let hint = "No `expect_checks` given";
+        let msg = |d: &PrDetail, expect: &[String]| {
+            render(d, true, true, None, expect, S)["message"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let pass = detail(ChecksConclusion::Success, "abc");
+        assert!(msg(&pass, &[]).contains(hint));
+        assert!(msg(&detail(ChecksConclusion::None, "abc"), &[]).contains(hint));
+        assert!(!msg(&pass, &["lint".to_string()]).contains(hint));
+        assert!(!msg(&detail(ChecksConclusion::Failure, "abc"), &[]).contains(hint));
     }
 }
