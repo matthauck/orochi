@@ -24,6 +24,19 @@ const CRITICAL_AVAILABLE_PCT: u64 = 5;
 /// pressure counts as critical, and `some avg10` from which it is a warning.
 const PSI_FULL_CRITICAL: f64 = 10.0;
 const PSI_SOME_WARN: f64 = 20.0;
+/// With at least this share of RAM available, the kernel's pressure signal is capped at a
+/// warning: stalls from reclaiming cache or a short burst are not a reason to hold builds.
+const PLENTY_AVAILABLE_PCT: u64 = 25;
+
+/// Pressure as the gate should act on it: critical needs memory to actually be scarce.
+fn cap_when_plentiful(p: MemoryPressure, total: u64, available: u64) -> MemoryPressure {
+    if p == MemoryPressure::Critical && total > 0 && available * 100 >= total * PLENTY_AVAILABLE_PCT
+    {
+        MemoryPressure::Warn
+    } else {
+        p
+    }
+}
 
 pub fn snapshot() -> MemSnapshot {
     #[cfg(target_os = "linux")]
@@ -72,7 +85,7 @@ pub fn linux_snapshot(meminfo: &str, psi: &str) -> MemSnapshot {
     MemSnapshot {
         total,
         available,
-        pressure,
+        pressure: cap_when_plentiful(pressure, total, available),
     }
 }
 
@@ -120,7 +133,7 @@ fn macos_snapshot() -> MemSnapshot {
     MemSnapshot {
         total,
         available,
-        pressure,
+        pressure: cap_when_plentiful(pressure, total, available),
     }
 }
 
@@ -260,7 +273,13 @@ mod tests {
             "some avg10=25.00 avg60=1 avg300=1 total=1\nfull avg10=2.00 avg60=0 avg300=0 total=0\n";
         assert_eq!(linux_snapshot(mi, some).pressure, MemoryPressure::Warn);
         let full = "some avg10=60.00 avg60=1 avg300=1 total=1\nfull avg10=30.00 avg60=0 avg300=0 total=0\n";
-        assert_eq!(linux_snapshot(mi, full).pressure, MemoryPressure::Critical);
+        // Plenty available (50 %): stalls alone are only a warning.
+        assert_eq!(linux_snapshot(mi, full).pressure, MemoryPressure::Warn);
+        let tight = "MemTotal:       16000000 kB\nMemAvailable:    3000000 kB\n";
+        assert_eq!(
+            linux_snapshot(tight, full).pressure,
+            MemoryPressure::Critical
+        );
         // Nearly out of memory is critical even without PSI (older kernels).
         let low = "MemTotal: 1000 kB\nMemAvailable: 40 kB\n";
         assert_eq!(linux_snapshot(low, "").pressure, MemoryPressure::Critical);
