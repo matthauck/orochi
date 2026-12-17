@@ -490,6 +490,8 @@ pub struct NotifyKinds {
     pub turn_finished: bool,
     pub changes_requested: bool,
     pub ci_failed: bool,
+    /// One of my PRs was merged.
+    pub merged: bool,
     pub review_requested: bool,
     /// A review newly requested from one of my teams (default off: team requests are noisy).
     pub team_review_requested: bool,
@@ -507,6 +509,7 @@ impl Default for NotifyKinds {
             turn_finished: true,
             changes_requested: true,
             ci_failed: true,
+            merged: true,
             review_requested: true,
             team_review_requested: false,
             rule: true,

@@ -29,13 +29,15 @@ export function computeSignals(v: Core, d: PrDetail, me: string): PrSignals {
   if (v.review_requested) reasons.push('review_requested');
   if (newComments > 0) reasons.push('new_comments');
   if (conflicts) reasons.push('conflicts');
-  if (approved && !v.draft && d.mergeable === true && !conflicts && !blocked && (v.ci_state === 'success' || v.ci_state === 'none')) reasons.push('ready_to_merge');
+  if (d.merge_queued && v.state === 'open') reasons.push('merge_queued');
+  else if (approved && !v.draft && d.mergeable === true && !conflicts && !blocked && (v.ci_state === 'success' || v.ci_state === 'none')) reasons.push('ready_to_merge');
   else if (approved) reasons.push('approved');
   if (v.ci_state === 'pending') reasons.push('ci_pending');
   return {
     labels: d.labels ?? [],
     mergeable: d.mergeable,
     mergeable_state: d.mergeable_state,
+    merge_queued: d.merge_queued ?? false,
     checks_total: d.checks.total,
     checks_passed: d.checks.passed,
     checks_failed: d.checks.failed,

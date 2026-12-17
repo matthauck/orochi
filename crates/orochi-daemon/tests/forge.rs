@@ -2995,3 +2995,44 @@ async fn a_notification_about_a_tasks_pr_goes_to_the_task() {
         Some(format!("http://web:7878/#/task/{tid}").as_str())
     );
 }
+
+#[tokio::test]
+async fn merging_my_pr_pushes_a_notification_and_queue_state_is_stored() {
+    let e = setup().await;
+    let rec = RecordingNotifier::new();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(150),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let pr = PrRef::new("origin", "proj", 31);
+    e.forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    e.poll().await;
+    // Queued: still open, no push.
+    e.forge.update_pr(&pr, |d| {
+        d.merge_queued = true;
+        d.updated_at = Utc::now() + CD::seconds(2);
+    });
+    e.poll().await;
+    assert!(rec.sent().iter().all(|p| p.kind != "merged"));
+    // Merged by the queue.
+    e.forge.update_pr(&pr, |d| {
+        d.merge_queued = false;
+        d.state = orochi_forge::PrState::Merged;
+        d.updated_at = Utc::now() + CD::seconds(4);
+    });
+    e.poll().await;
+    wait_for("merged push", || async {
+        rec.sent().iter().any(|p| p.kind == "merged")
+    })
+    .await;
+    let p = rec.sent().into_iter().find(|p| p.kind == "merged").unwrap();
+    assert!(p.title.starts_with("Merged: origin/proj#31"), "{}", p.title);
+}

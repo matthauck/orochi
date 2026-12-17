@@ -7,7 +7,7 @@
   type Tone = 'err' | 'warn' | 'ok' | 'info';
   const TONE: Record<PrReason, Tone> = {
     changes_requested: 'err', ci_failed: 'err', conflicts: 'err', review_requested: 'warn', new_comments: 'info',
-    ready_to_merge: 'ok', approved: 'ok', ci_pending: 'warn',
+    ready_to_merge: 'ok', merge_queued: 'ok', approved: 'ok', ci_pending: 'warn',
   };
 
   const chips = $derived.by(() => {
@@ -21,6 +21,7 @@
         case 'new_comments': return { text: `${s.new_comments} new comment${s.new_comments === 1 ? '' : 's'}`, title: 'Comments and reviews by others since you last looked' };
         case 'conflicts': return { text: 'conflicts', title: 'Cannot be merged cleanly' };
         case 'ready_to_merge': return { text: 'ready to merge', title: 'Approved, checks green, no conflicts' };
+        case 'merge_queued': return { text: 'in merge queue', title: 'GitHub merges it when its turn comes' };
         case 'approved': return { text: s.approvals.length ? `approved by ${s.approvals.length}` : 'approved', title: s.approvals.map((a) => '@' + a).join(', ') };
         case 'ci_pending': return { text: 'CI running', title: `${s.checks_pending} of ${s.checks_total} checks pending` };
       }

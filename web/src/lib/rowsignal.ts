@@ -20,10 +20,10 @@ export interface Signal {
 }
 
 /** Most urgent first. */
-const PR_ORDER: PrReason[] = ['conflicts', 'ci_failed', 'changes_requested', 'review_requested', 'new_comments', 'ready_to_merge', 'approved', 'ci_pending'];
+const PR_ORDER: PrReason[] = ['conflicts', 'ci_failed', 'changes_requested', 'review_requested', 'new_comments', 'merge_queued', 'ready_to_merge', 'approved', 'ci_pending'];
 const PR_TONE: Record<PrReason, Tone> = {
   changes_requested: 'err', ci_failed: 'err', conflicts: 'err', review_requested: 'warn', new_comments: 'info',
-  ready_to_merge: 'ok', approved: 'ok', ci_pending: 'dim',
+  ready_to_merge: 'ok', merge_queued: 'ok', approved: 'ok', ci_pending: 'dim',
 };
 function prReasonText(r: PrReason, p: PrView): string {
   const s = p.signals;
@@ -34,6 +34,7 @@ function prReasonText(r: PrReason, p: PrView): string {
     case 'review_requested': return 'review requested';
     case 'new_comments': return `${s?.new_comments ?? ''} new comment${s?.new_comments === 1 ? '' : 's'}`.trim();
     case 'ready_to_merge': return 'ready to merge';
+    case 'merge_queued': return 'in merge queue';
     case 'approved': return 'approved';
     case 'ci_pending': return 'CI running';
   }
@@ -86,6 +87,7 @@ const STATUS: Record<TaskStatus, { text: string; tone: Tone; live?: boolean }> =
   unpushed: { text: 'ready to push', tone: 'warn' },
   no_pr: { text: 'ready for PR', tone: 'warn' },
   in_review: { text: 'waiting on review', tone: 'dim' },
+  queued: { text: 'in merge queue', tone: 'ok' },
   conflicts: { text: 'merge conflict', tone: 'err' },
   ci_failed: { text: 'CI failed', tone: 'err' },
   changes_requested: { text: 'changes requested', tone: 'warn' },

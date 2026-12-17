@@ -427,6 +427,13 @@ fn candidates_for(ev: &ForgeEvent, d: &PrDetail, role: PrRole, key: &PrKey) -> O
             },
             link,
         }),
+        ForgeEvent::PrMerged { .. } if role == PrRole::Author => Some(Candidate {
+            kind: NotifyKind::Merged,
+            key: format!("merged:{key}"),
+            title: format!("Merged: {name}"),
+            body: d.title.clone(),
+            link,
+        }),
         _ => None,
     }
 }

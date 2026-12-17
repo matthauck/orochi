@@ -23,6 +23,8 @@ pub enum NotifyKind {
     TurnFinished,
     ChangesRequested,
     CiFailed,
+    /// My PR was merged (also by the merge queue, after I stopped watching).
+    Merged,
     ReviewRequested,
     /// A review requested from one of my teams (off by default).
     TeamReviewRequested,
@@ -38,6 +40,7 @@ impl NotifyKind {
         match self {
             NotifyKind::Permission | NotifyKind::ChangesRequested | NotifyKind::CiFailed => 4,
             NotifyKind::TurnFinished
+            | NotifyKind::Merged
             | NotifyKind::ReviewRequested
             | NotifyKind::Rule
             | NotifyKind::NewInboxPr => 3,
@@ -52,6 +55,7 @@ impl NotifyKind {
             NotifyKind::TurnFinished => "white_check_mark",
             NotifyKind::ChangesRequested => "warning",
             NotifyKind::CiFailed => "x",
+            NotifyKind::Merged => "tada",
             NotifyKind::ReviewRequested => "eyes",
             NotifyKind::TeamReviewRequested => "busts_in_silhouette",
             NotifyKind::Rule => "gear",
@@ -65,6 +69,7 @@ impl NotifyKind {
             NotifyKind::TurnFinished => "turn_finished",
             NotifyKind::ChangesRequested => "changes_requested",
             NotifyKind::CiFailed => "ci_failed",
+            NotifyKind::Merged => "merged",
             NotifyKind::ReviewRequested => "review_requested",
             NotifyKind::TeamReviewRequested => "team_review_requested",
             NotifyKind::Rule => "rule",
@@ -78,6 +83,7 @@ impl NotifyKind {
             "turn_finished" => NotifyKind::TurnFinished,
             "changes_requested" => NotifyKind::ChangesRequested,
             "ci_failed" => NotifyKind::CiFailed,
+            "merged" => NotifyKind::Merged,
             "review_requested" => NotifyKind::ReviewRequested,
             "team_review_requested" => NotifyKind::TeamReviewRequested,
             "rule" => NotifyKind::Rule,
@@ -92,6 +98,7 @@ impl NotifyKind {
             NotifyKind::TurnFinished => k.turn_finished,
             NotifyKind::ChangesRequested => k.changes_requested,
             NotifyKind::CiFailed => k.ci_failed,
+            NotifyKind::Merged => k.merged,
             NotifyKind::ReviewRequested => k.review_requested,
             NotifyKind::TeamReviewRequested => k.team_review_requested,
             NotifyKind::Rule => k.rule,
