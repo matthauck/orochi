@@ -3,8 +3,9 @@
 //! same turn instead of ending it and waiting for a wake-up message.
 //!
 //! Reads the mirrored PR detail. While the forge's octobot stream is connected its hints keep
-//! that fresh, so the wait only watches the store. Without the stream, it requests a targeted
-//! refresh of the PR every [`NUDGE_EVERY`] instead of waiting for the next full poll. A PR not
+//! that fresh, so the wait only watches the store (and refreshes the PR at the forge's own
+//! `poll_interval_secs`, no more often). Without the stream, it requests a targeted refresh of
+//! the PR every [`NUDGE_EVERY`] instead of waiting for the next full poll. A PR not
 //! mirrored yet is fetched by number once either way: hints only refresh PRs orochi already
 //! has.
 
@@ -25,8 +26,6 @@ pub const MAX_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How often a forge refresh of the PR is requested while waiting.
 const NUDGE_EVERY: Duration = Duration::from_secs(30);
-/// With octobot connected, a refresh is still requested this often in case a hint was lost.
-const OCTOBOT_NUDGE_EVERY: Duration = Duration::from_secs(300);
 /// A PR orochi does not mirror yet (just opened) gets this long to be fetched, even when the
 /// caller does not wait: the hint that triggers its fetch is debounced for up to ~15 s.
 const MIRROR_GRACE: Duration = Duration::from_secs(45);
@@ -111,7 +110,7 @@ impl AppState {
                     continue;
                 }
                 if settled || out_of_time {
-                    let mut v = render(d, settled, on_sha, expect, waited);
+                    let mut v = render(d, settled, on_sha, sha, expect, waited);
                     if unread && !settled {
                         v["interrupted"] = json!(true);
                         v["message"] = json!(
@@ -133,9 +132,13 @@ impl AppState {
                     waited.as_secs()
                 )));
             }
-            let octobot = self
-                .forge_runtime(&forge)
-                .is_some_and(|rt| rt.octobot_live.load(Ordering::Relaxed));
+            // With octobot connected its hints keep the PR fresh: refresh it no more often
+            // than the forge polls anyway (`poll_interval_secs`; 0 = never).
+            let octobot = self.forge_runtime(&forge).and_then(|rt| {
+                rt.octobot_live
+                    .load(Ordering::Relaxed)
+                    .then_some(rt.cfg.poll_interval_secs)
+            });
             if nudge_due(octobot, detail.is_some(), last_nudge.map(|t| t.elapsed())) {
                 last_nudge = Some(Instant::now());
                 match &detail {
@@ -184,9 +187,13 @@ impl AppState {
             if released {
                 // A user message is on its way to the agent: hand control back so it can read
                 // it. CI keeps running; the agent can call this again.
+                let waited = start.elapsed();
                 let mut v = match self.mirrored_pr(&key).await? {
-                    Some(d) => render(&d, false, true, expect, start.elapsed()),
-                    None => json!({"settled": false}),
+                    Some(d) => {
+                        let (settled, on_sha) = settled(&d, sha, expect, waited, false);
+                        render(&d, settled, on_sha, sha, expect, waited)
+                    }
+                    None => json!({"settled": false, "waiting_for_sha": sha}),
                 };
                 v["interrupted"] = json!(true);
                 v["message"] = json!(
@@ -377,7 +384,14 @@ fn settled(
     (settled, on_sha)
 }
 
-fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: Duration) -> Value {
+fn render(
+    d: &PrDetail,
+    settled: bool,
+    on_sha: bool,
+    sha: Option<&str>,
+    expect: &[String],
+    waited: Duration,
+) -> Value {
     let c = &d.checks;
     let missing = missing_checks(d, expect);
     let failing = c.conclusion == ChecksConclusion::Pending && c.failed > 0;
@@ -406,7 +420,8 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: 
         "The PR is closed.".to_string()
     } else if !on_sha {
         format!(
-            "orochi has not seen that commit on the PR yet (it has {}); call again shortly.",
+            "orochi has not seen commit {} on the PR yet (it has {}); call again shortly.",
+            sha.unwrap_or("").trim(),
             d.head_sha.chars().take(8).collect::<String>()
         )
     } else if failing {
@@ -457,6 +472,9 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: 
     json!({
         "pr": format!("{}/{}#{}", d.pr.owner, d.pr.repo, d.pr.number),
         "head_sha": d.head_sha,
+        // The commit the caller asked about (`sha`); results for another head do not settle.
+        "waiting_for_sha": sha,
+        "on_sha": on_sha,
         "pr_state": d.state,
         "ci": state,
         "settled": settled,
@@ -474,13 +492,17 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: 
 }
 
 /// Whether the wait should ask the forge for the PR now (`since_last`: time since it last did).
-/// With octobot connected, hints keep a mirrored PR fresh: only a PR the mirror does not have
-/// is fetched, once. Without it, the PR is refreshed every [`NUDGE_EVERY`].
-fn nudge_due(octobot: bool, mirrored: bool, since_last: Option<Duration>) -> bool {
-    match since_last {
-        None => !octobot || !mirrored,
-        Some(t) if octobot => t >= OCTOBOT_NUDGE_EVERY,
-        Some(t) => t >= NUDGE_EVERY,
+/// `octobot`: the forge's `poll_interval_secs` while its octobot stream is connected. Its hints
+/// keep a mirrored PR fresh, so the PR is refreshed no more often than the forge polls (never
+/// when polling is manual); a PR the mirror lacks is fetched once at the start. Without octobot,
+/// the PR is refreshed at once and then every [`NUDGE_EVERY`].
+fn nudge_due(octobot: Option<u64>, mirrored: bool, since_last: Option<Duration>) -> bool {
+    match (octobot, since_last) {
+        (None, None) => true,
+        (None, Some(t)) => t >= NUDGE_EVERY,
+        (Some(_), None) if !mirrored => true,
+        (Some(0), _) => false,
+        (Some(secs), since) => since.unwrap_or_default() >= Duration::from_secs(secs),
     }
 }
 
@@ -502,18 +524,24 @@ mod tests {
     fn octobot_hints_replace_polling_except_for_an_unmirrored_pr() {
         let later = Some(NUDGE_EVERY);
         let soon = Some(NUDGE_EVERY - S);
+        let poll = Some(900);
+        let at_poll = Some(Duration::from_secs(900));
         // octobot connected: a mirrored PR is left to its hints; one it lacks is fetched once.
-        assert!(!nudge_due(true, true, None));
-        assert!(!nudge_due(true, true, later));
-        assert!(nudge_due(true, false, None));
-        assert!(!nudge_due(true, false, later));
-        // ... but a lost hint does not leave a wait hanging forever.
-        assert!(nudge_due(true, true, Some(OCTOBOT_NUDGE_EVERY)));
+        assert!(!nudge_due(poll, true, None));
+        assert!(!nudge_due(poll, true, later));
+        assert!(nudge_due(poll, false, None));
+        assert!(!nudge_due(poll, false, later));
+        // ... and refreshed no more often than the forge polls (never when it polls manually).
+        assert!(nudge_due(poll, true, at_poll));
+        assert!(nudge_due(poll, false, at_poll));
+        assert!(!nudge_due(Some(0), true, at_poll));
+        assert!(!nudge_due(Some(0), true, None));
+        assert!(nudge_due(Some(0), false, None));
         // Not connected: refresh at once, then every NUDGE_EVERY.
         for mirrored in [true, false] {
-            assert!(nudge_due(false, mirrored, None));
-            assert!(!nudge_due(false, mirrored, soon));
-            assert!(nudge_due(false, mirrored, later));
+            assert!(nudge_due(None, mirrored, None));
+            assert!(!nudge_due(None, mirrored, soon));
+            assert!(nudge_due(None, mirrored, later));
         }
     }
 
@@ -541,7 +569,7 @@ mod tests {
         assert_eq!(settled(&d, Some("abc"), &[], S, false), (true, true));
         // Not for an older head's failure.
         assert_eq!(settled(&d, Some("ffff"), &[], S, false), (false, false));
-        let v = render(&d, true, true, &[], S);
+        let v = render(&d, true, true, None, &[], S);
         assert_eq!(v["ci"], "failure");
         assert!(v["message"]
             .as_str()
@@ -563,7 +591,7 @@ mod tests {
         d.state = PrState::Merged;
         assert!(settled(&d, None, &[], S, false).0);
         assert_eq!(
-            render(&d, true, true, &[], S)["message"],
+            render(&d, true, true, None, &[], S)["message"],
             "The PR is merged."
         );
     }
@@ -588,17 +616,19 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let v = render(&d, true, true, &[], S);
+        let v = render(&d, true, true, None, &[], S);
         assert_eq!(v["ci"], "failure");
         assert_eq!(v["settled"], true);
         assert_eq!(v["failed_checks"].as_array().unwrap().len(), 1);
         assert_eq!(v["failed_checks"][0]["url"], "https://ci/1");
         assert!(v["message"].as_str().unwrap().contains("lint"));
-        let wrong = render(&d, false, false, &[], S);
+        let wrong = render(&d, false, false, Some("ffff"), &[], S);
         assert!(wrong["message"]
             .as_str()
             .unwrap()
-            .contains("not seen that commit"));
+            .contains("not seen commit ffff"));
+        assert_eq!(wrong["waiting_for_sha"], "ffff");
+        assert_eq!(wrong["on_sha"], false);
     }
 
     #[test]
@@ -614,7 +644,7 @@ mod tests {
         let expect = vec!["LINT".to_string(), "build*".to_string()];
         // `build (ubuntu)` has not registered: lint's pass is not the answer yet.
         assert_eq!(settled(&d, Some("abc"), &expect, S, false), (false, true));
-        let v = render(&d, false, true, &expect, S);
+        let v = render(&d, false, true, None, &expect, S);
         assert_eq!(v["missing_checks"], json!(["build*"]));
         assert!(v["message"]
             .as_str()
@@ -632,7 +662,7 @@ mod tests {
         d.checks.conclusion = ChecksConclusion::Success;
         assert_eq!(settled(&d, Some("abc"), &expect, S, false), (true, true));
         assert_eq!(
-            render(&d, true, true, &expect, S)["missing_checks"],
+            render(&d, true, true, None, &expect, S)["missing_checks"],
             json!([])
         );
     }
@@ -659,7 +689,7 @@ mod tests {
         d.checks.passed = 2;
         d.checks.pending = 1;
         assert!(settled(&d, None, &expect, S, false).0);
-        let v = render(&d, true, true, &expect, S);
+        let v = render(&d, true, true, None, &expect, S);
         assert_eq!(v["ci"], "success", "{v}");
         assert!(v["message"].as_str().unwrap().contains("CodeQL"), "{v}");
         // Without `expect_checks` it still waits for everything.
