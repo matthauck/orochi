@@ -149,7 +149,14 @@ pub struct SshAgentConfig {
     /// Empty (default): the hosts of the enabled `[[forge]]`s.
     pub hosts: Vec<String>,
     pub enabled: bool,
+    /// When the daemon starts with the key locked, agent sessions (resumed ones, tasks waiting
+    /// to start, PR syncs and clones) wait this many seconds for a client to unlock it before
+    /// they start anyway. 0 = do not wait.
+    pub start_wait_secs: u64,
 }
+
+/// Default [`SshAgentConfig::start_wait_secs`]: 10 minutes.
+pub const SSH_AGENT_START_WAIT_SECS: u64 = 600;
 
 impl Default for SshAgentConfig {
     fn default() -> Self {
@@ -157,6 +164,7 @@ impl Default for SshAgentConfig {
             key_file: String::new(),
             hosts: Vec::new(),
             enabled: true,
+            start_wait_secs: SSH_AGENT_START_WAIT_SECS,
         }
     }
 }

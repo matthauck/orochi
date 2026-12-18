@@ -376,6 +376,41 @@ impl AppState {
         }
     }
 
+    /// At startup, before any agent session starts: while the agent's key is locked, wait for
+    /// a client to unlock it, at most `start_wait_secs`. The API is already up by then, so the
+    /// web client shows its unlock dialog; sessions that started first would fail their first
+    /// `git fetch` / `push` and stall. Returns at once without `[ssh_agent]`, with a key that
+    /// is not encrypted or unusable, once the key is released (a reload turned the agent off),
+    /// and on shutdown.
+    pub async fn session_start_gate(&self) {
+        let Some(cfg) = self.ssh_agent_config() else {
+            return;
+        };
+        let locked = self
+            .keys
+            .status(&cfg.key_file)
+            .is_some_and(|s| s.state == orochi_core::KeyState::Locked);
+        if !locked || cfg.start_wait_secs == 0 {
+            return;
+        }
+        tracing::info!(
+            key_file = cfg.key_file,
+            wait_secs = cfg.start_wait_secs,
+            "ssh agent key is locked: agent sessions start once a client unlocks it"
+        );
+        let stop = self.shutdown.subscribe();
+        let wait = Duration::from_secs(cfg.start_wait_secs);
+        match tokio::time::timeout(wait, self.keys.wait_unlocked(&cfg.key_file, &stop)).await {
+            Ok(Some(_)) => tracing::info!("ssh agent key unlocked: starting agent sessions"),
+            Ok(None) => {}
+            Err(_) => tracing::warn!(
+                wait_secs = cfg.start_wait_secs,
+                "ssh agent key still locked: starting agent sessions anyway (their ssh logins \
+                 fail until it is unlocked)"
+            ),
+        }
+    }
+
     /// Use these `known_hosts` files instead of the user's and the system's (tests).
     pub fn set_known_hosts_files(&self, files: Vec<PathBuf>) {
         *lock(&self.ssh_agent.known_hosts_files) = Some(files);

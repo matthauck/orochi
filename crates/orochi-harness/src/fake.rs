@@ -75,6 +75,15 @@ impl FakeHarness {
         h
     }
 
+    /// Queue more scripted turns behind those still waiting.
+    pub fn script(&self, turns: Vec<FakeTurn>) {
+        self.shared
+            .turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(turns);
+    }
+
     /// Script from a captured stream-json transcript (see `tests/fixtures`): parsed with the real
     /// parser and split into turns at each `TurnEnd`.
     pub fn from_jsonl(jsonl: &str) -> Self {

@@ -693,7 +693,7 @@ async fn monitor(
             .map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
         let _ = tx.send(HarnessEvent::Error {
-            message: format!("codex exited unexpectedly ({status:?}): {tail}"),
+            message: crate::exit_message("codex", status, &tail),
         });
     }
     let _ = tx.send(HarnessEvent::Exited { code });

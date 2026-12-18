@@ -216,6 +216,13 @@ pub struct AppState {
     /// Tasks whose user typed a message while the plan reported extra-usage credits in use:
     /// their next turn may spend them (`pause_on_overage`). Taken when that turn starts.
     pub(crate) overage_consent: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
+    /// `true` from [`crate::run`] serving the API until `recover_state` has cleaned up what the
+    /// last daemon left (stale turns, permissions, queued messages): a message that arrives in
+    /// between waits for it before it spawns a session ([`AppState::wait_recovered`]).
+    pub(crate) recovering: watch::Sender<bool>,
+    /// When each task's agent process was last restarted after failing to start
+    /// ([`crate::supervisor`], `START_RETRY_EVERY`).
+    pub(crate) start_retries: Mutex<HashMap<orochi_core::TaskId, std::time::Instant>>,
     /// `claude update` bookkeeping ([`crate::claude_update`]).
     pub(crate) claude_update: crate::claude_update::UpdateState,
     /// Side jobs may run the real `claude` CLI (updates, auto titles): only the real daemon
@@ -289,6 +296,8 @@ impl AppState {
                 ci_released: Mutex::new(Default::default()),
                 ci_reported: Mutex::new(Default::default()),
                 overage_consent: Mutex::new(Default::default()),
+                recovering: watch::channel(false).0,
+                start_retries: Mutex::new(HashMap::new()),
                 claude_update: Default::default(),
                 claude_side_jobs: AtomicBool::new(false),
                 task_commands: Mutex::new(HashMap::new()),
@@ -589,6 +598,12 @@ impl AppState {
     /// Is `task`'s first session still being prepared?
     pub(crate) fn is_activating(&self, task: &TaskId) -> bool {
         lock(&self.activating).contains_key(task)
+    }
+
+    /// Returns once startup recovery has cleaned up (immediately outside of startup).
+    pub(crate) async fn wait_recovered(&self) {
+        let mut rx = self.recovering.subscribe();
+        let _ = rx.wait_for(|r| !*r).await;
     }
 
     /// Returns once `task` is no longer being activated (immediately if it is not).

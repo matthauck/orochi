@@ -12,3 +12,48 @@ pub mod tmux;
 mod types;
 
 pub use types::*;
+
+/// How a harness process ended, for a person: `exited with status 1`, `was killed by signal 9`.
+pub fn describe_exit(status: Option<std::process::ExitStatus>) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match status {
+        Some(s) => match (s.code(), s.signal()) {
+            (Some(c), _) => format!("exited with status {c}"),
+            (None, Some(sig)) => format!("was killed by signal {sig}"),
+            (None, None) => "exited".to_string(),
+        },
+        None => "ended (its exit status is unknown)".to_string(),
+    }
+}
+
+/// `"<what> <how it ended>"`, then the end of its stderr on the next line when there is any.
+pub fn exit_message(what: &str, status: Option<std::process::ExitStatus>, tail: &str) -> String {
+    let head = format!("{what} {}", describe_exit(status));
+    match tail.trim() {
+        "" => head,
+        t => format!("{head}:\n{t}"),
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn exit_messages_read_plainly() {
+        let s = std::process::ExitStatus::from_raw(256);
+        assert_eq!(
+            exit_message("claude", Some(s), "  Unable to verify.\n"),
+            "claude exited with status 1:\nUnable to verify."
+        );
+        assert_eq!(
+            exit_message("codex", Some(std::process::ExitStatus::from_raw(9)), ""),
+            "codex was killed by signal 9"
+        );
+        assert_eq!(
+            exit_message("claude", None, ""),
+            "claude ended (its exit status is unknown)"
+        );
+    }
+}

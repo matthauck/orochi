@@ -89,6 +89,7 @@ async fn setup_in(tmp: tempfile::TempDir) -> Env {
             key_file: key_file.clone(),
             hosts: vec!["github.com".into()],
             enabled: true,
+            ..SshAgentConfig::default()
         }),
         ..Config::default()
     };
