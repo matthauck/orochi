@@ -80,7 +80,15 @@ jobs:
     steps:
       - name: Squash-merge (keeps main linear)
         # --match-head-commit: don't merge if the PR moved past the commit CI just tested.
-        run: gh pr merge "$PR" --squash --match-head-commit "$SHA"
+        # Grouped updates finish CI together, so one merge often moves main under the next
+        # ("Base branch was modified"): retry a few times before giving up.
+        run: |
+          for attempt in 1 2 3 4 5; do
+            gh pr merge "$PR" --squash --match-head-commit "$SHA" && exit 0
+            echo "merge attempt $attempt failed; retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

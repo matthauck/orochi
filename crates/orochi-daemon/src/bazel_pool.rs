@@ -896,6 +896,22 @@ pub(crate) fn uses_pool(repo_root: &Path, cwd: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Runs a script this test just wrote. On Linux another test thread can fork while our
+    /// write handle to the script is still open; until that child execs (closing it), exec of
+    /// the script fails with ETXTBSY. Retry briefly instead of failing on that race.
+    #[cfg(unix)]
+    fn output_of_fresh_script(c: &mut std::process::Command) -> std::process::Output {
+        for _ in 0..100 {
+            match c.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                r => return r.unwrap(),
+            }
+        }
+        c.output().unwrap()
+    }
+
     #[test]
     fn uses_pool_needs_a_bazel_workspace_and_no_opt_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -1051,7 +1067,7 @@ mod tests {
                 Some(r) => c.env("OROCHI_BAZELRC", r),
                 None => c.env_remove("OROCHI_BAZELRC"),
             };
-            let out = c.output().unwrap();
+            let out = output_of_fresh_script(&mut c);
             assert!(out.status.success(), "{out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
@@ -1064,10 +1080,10 @@ mod tests {
         assert_eq!(run(&["--version"], Some(&rc)), "real --version");
         assert_eq!(run(&["build"], None), "real build");
         // No real bazel: a clear error, not a loop.
-        let out = std::process::Command::new(&shim)
-            .env("PATH", format!("{}:/usr/bin:/bin", shim_d.display()))
-            .output()
-            .unwrap();
+        let out = output_of_fresh_script(
+            std::process::Command::new(&shim)
+                .env("PATH", format!("{}:/usr/bin:/bin", shim_d.display())),
+        );
         assert_eq!(out.status.code(), Some(127));
     }
 
@@ -1168,15 +1184,15 @@ mod tests {
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join(format!("{}.rc", std::process::id())), "").unwrap();
         std::fs::write(run.join("999999.rc"), "").unwrap();
-        let out = std::process::Command::new(&shim)
-            .arg("build")
-            .env(
-                "PATH",
-                format!("{}:{}:/usr/bin:/bin", shim_d.display(), real_d.display()),
-            )
-            .env("OROCHI_BAZELRC", &rc)
-            .output()
-            .unwrap();
+        let out = output_of_fresh_script(
+            std::process::Command::new(&shim)
+                .arg("build")
+                .env(
+                    "PATH",
+                    format!("{}:{}:/usr/bin:/bin", shim_d.display(), real_d.display()),
+                )
+                .env("OROCHI_BAZELRC", &rc),
+        );
         assert!(out.status.success(), "{out:?}");
         let got = String::from_utf8(out.stdout).unwrap();
         assert!(got.starts_with("startup --max_idle_secs=9\n"), "{got}");
