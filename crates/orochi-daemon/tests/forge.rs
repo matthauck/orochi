@@ -1207,6 +1207,93 @@ async fn open_review_task_checks_out_pr_head() {
 }
 
 #[tokio::test]
+async fn self_review_gets_the_work_tasks_request_and_the_users_decisions() {
+    use orochi_core::{
+        now, ReportChoice, ReportItem, ReportItemId, ReportKind, ReportResponse, ReportStatus,
+        TaskId,
+    };
+    let e = setup().await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+    d.title = "Add pr_file".into();
+    e.forge.set_pr(d);
+    e.poll().await;
+    e.add_repo().await;
+    let url = "/api/prs/github/origin/proj/1/task";
+    let (st, w) = e
+        .post(
+            url,
+            json!({"kind": "work", "prompt": "Add from_pr() in pr_file.rs.\nLeave main.rs alone."}),
+        )
+        .await;
+    assert_eq!(st, 201, "{w}");
+    let wid = w["id"].as_str().unwrap().to_string();
+    wait_task_idle(&e, &wid).await;
+    let item = |kind, status, title: &str, response: Option<ReportResponse>| ReportItem {
+        id: ReportItemId::new(),
+        task_id: TaskId(wid.clone()),
+        kind,
+        status,
+        title: title.into(),
+        detail: Some("the agent's own reasoning".into()),
+        severity: None,
+        refs: vec![],
+        superseded_by: None,
+        source: None,
+        response,
+        created_at: now(),
+        updated_at: now(),
+    };
+    let accepted = ReportResponse {
+        choice: ReportChoice::Accept,
+        note: Some("yes, keep it private".into()),
+        at: now(),
+        sent_at: Some(now()),
+    };
+    for it in [
+        item(
+            ReportKind::Decision,
+            ReportStatus::Settled,
+            "from_pr stays crate-private",
+            Some(accepted),
+        ),
+        item(
+            ReportKind::Decision,
+            ReportStatus::Settled,
+            "Agent-only choice",
+            None,
+        ),
+    ] {
+        e.state.store.insert_report_item(&it).await.unwrap();
+    }
+
+    let (st, t) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 201, "{t}");
+    wait_task_idle(&e, t["id"].as_str().unwrap()).await;
+    let prompt = e
+        .fake_harness
+        .specs()
+        .last()
+        .unwrap()
+        .initial_prompt
+        .clone()
+        .unwrap();
+    let head = "Review this PR: https://example.test/origin/proj/pull/1\n\n[orochi: background on this PR, for context only.";
+    assert!(prompt.starts_with(head), "{prompt}");
+    assert!(
+        prompt.contains(
+            "What the user asked it to do:\n> Add from_pr() in pr_file.rs.\n> Leave main.rs alone."
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("- Decision \"from_pr stays crate-private\": the user accepted (\"yes, keep it private\")."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Agent-only choice"), "{prompt}");
+    assert!(!prompt.contains("the agent's own reasoning"), "{prompt}");
+}
+
+#[tokio::test]
 async fn blank_pr_task_starts_without_a_first_message() {
     let e = setup().await;
     let mut d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());

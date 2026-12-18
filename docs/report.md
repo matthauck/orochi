@@ -30,6 +30,15 @@ A shared item appears in the parent's report as a **linked row**: a read-only co
 
 Decisions also flow **down**: a task started with `spawn_task` gets its parent's settled decisions after its prompt, labelled as coming from orochi, so subtasks do not contradict the design or ask about it again.
 
+## Review context
+
+A review task orochi opens for a PR that one of its own work tasks wrote (a self-review, a rule's pre-review) gets a short block after its first message, labelled as background and not as a reason to approve. The block is assembled from local data only and says:
+
+- what the work task was asked to do: its first message, as a quote, at most 1500 characters. A first message that is just orochi's PR command (`Triage review feedback on this PR: <url>`) is left out. For a subtask, the brief was written by the agent that spawned it: it is labelled that way, the parent's settled decisions `spawn_task` appended are cut off, and the user's own request for the whole effort is quoted too;
+- the report items the user answered: a decision they accepted or changed, a finding they chose to leave or asked to fix, with their note (at most 12 items). Only the title and the user's choice go in, never the agent's `detail`.
+
+Everything the authoring agent said for itself is left out: its replies and reasoning, the PR description, settled decisions and findings nobody answered, and any claim that the work is correct. The reviewer should know what was asked and what the user ruled. It should not start out holding the author's view. The block is not added to a slash command (`[pr_commands] review = "/my-review"`), because there it would become the skill's arguments, nor to a blank task.
+
 ## Answering
 
 On an item of its own report, the user picks a response:
