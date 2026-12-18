@@ -3110,3 +3110,95 @@ async fn a_queued_pr_is_marked_queued_and_then_merged_in_the_mirror() {
     let p = e.state.store.find_pr(&key).await.unwrap().unwrap();
     assert_eq!(p.state, orochi_core::PrState::Merged);
 }
+
+/// The task of a PR that entered the merge queue reads "in merge queue" whatever its agent
+/// last said (`idle`, then `waiting` after a message), and "Sync now" picks up the queue even
+/// though GitHub did not date the change. Leaving the queue by merging ends it as `merged`.
+#[tokio::test]
+async fn a_queued_pr_shows_its_task_in_the_merge_queue_over_idle_and_waiting() {
+    use orochi_core::AgentStatus;
+    let e = setup().await;
+    let pr = PrRef::new("origin", "proj", 33);
+    let mut d = sample_pr(pr.clone(), "me", Utc::now());
+    d.checks.conclusion = ChecksConclusion::Success;
+    e.forge.set_pr(d);
+    e.poll().await;
+    let session = task_with_pr(&e, 33).await;
+    let store = &e.state.store;
+    let tid = store
+        .get_session(&orochi_core::SessionId(session))
+        .await
+        .unwrap()
+        .task_id;
+    wait_task_idle(&e, &tid.0).await;
+    let status = || async { e.get(&format!("/api/tasks/{}", tid.0)).await.1["status"].clone() };
+    store
+        .set_agent_status(&tid, Some((AgentStatus::Idle, Some("nothing pending"))))
+        .await
+        .unwrap();
+    assert_eq!(status().await, "idle");
+
+    // Queued without `updated_at` moving: a scheduled poll does not refetch the PR yet...
+    e.forge.update_pr(&pr, |d| d.merge_queued = true);
+    let rt = e.state.forge_runtime("github").unwrap();
+    e.state.poll_forge(&rt).await;
+    assert_eq!(status().await, "idle");
+    // ...but "Sync now" does, and the queue outranks the `idle` verdict.
+    e.poll().await;
+    assert_eq!(status().await, "queued");
+    // A message, then a turn ending `waiting`: still in the merge queue.
+    store
+        .set_agent_status(&tid, Some((AgentStatus::Waiting, Some("merge queue"))))
+        .await
+        .unwrap();
+    assert_eq!(status().await, "queued");
+
+    e.forge.update_pr(&pr, |d| {
+        d.merge_queued = false;
+        d.state = orochi_forge::PrState::Merged;
+        d.updated_at = Utc::now() + CD::seconds(2);
+    });
+    e.poll().await;
+    assert_eq!(status().await, "merged");
+}
+
+/// A turn that ended `waiting` on CI stops reading "waiting" once the PR's CI settles: the
+/// PR's own state shows instead (failed, or in review once green).
+#[tokio::test]
+async fn a_waiting_task_follows_its_pr_once_ci_settles() {
+    use orochi_core::AgentStatus;
+    let e = setup().await;
+    let pr = PrRef::new("origin", "proj", 34);
+    let mut d = sample_pr(pr.clone(), "me", Utc::now());
+    d.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(d);
+    e.poll().await;
+    let session = task_with_pr(&e, 34).await;
+    let store = &e.state.store;
+    let tid = store
+        .get_session(&orochi_core::SessionId(session))
+        .await
+        .unwrap()
+        .task_id;
+    wait_task_idle(&e, &tid.0).await;
+    store
+        .set_agent_status(&tid, Some((AgentStatus::Waiting, Some("CI running"))))
+        .await
+        .unwrap();
+    let status = || async { e.get(&format!("/api/tasks/{}", tid.0)).await.1["status"].clone() };
+    assert_eq!(status().await, "waiting");
+    let mut step = 0;
+    let mut ci = |c: ChecksConclusion| {
+        step += 1;
+        e.forge.update_pr(&pr, |d| {
+            d.checks.conclusion = c;
+            d.updated_at = Utc::now() + CD::seconds(step);
+        });
+    };
+    ci(ChecksConclusion::Failure);
+    e.poll().await;
+    assert_eq!(status().await, "ci_failed");
+    ci(ChecksConclusion::Success);
+    e.poll().await;
+    assert_eq!(status().await, "in_review");
+}

@@ -16,6 +16,14 @@ describe('taskHeadStatus', () => {
     expect(taskHeadStatus(t({ agent_state: 'running', status: 'running', agent_status: 'done', agent_status_reason: 'x' }))!.detail).toBeNull();
     expect(taskHeadStatus(t({ done_at: '2026-11-01T00:00:00Z', status: 'done', agent_status: 'done', agent_status_reason: 'x' }))!.detail).toBeNull();
   });
+  it('drops a waiting or idle reason the PR has overtaken', () => {
+    const reason = "CI checks Service and Web haven't started";
+    expect(taskHeadStatus(t({ agent_status: 'waiting', status: 'waiting', agent_status_reason: reason }))!.detail).toBe(reason);
+    expect(taskHeadStatus(t({ agent_status: 'waiting', status: 'queued', agent_status_reason: reason }))!.detail).toBeNull();
+    expect(taskHeadStatus(t({ agent_status: 'waiting', status: 'in_review', agent_status_reason: reason }))!.detail).toBeNull();
+    expect(taskHeadStatus(t({ agent_status: 'idle', status: 'queued', agent_status_reason: 'nothing pending' }))!.detail).toBeNull();
+    expect(taskHeadStatus(t({ agent_status: 'idle', status: 'idle', agent_status_reason: 'nothing pending' }))!.detail).toBe('nothing pending');
+  });
   it('uses the needs-you accent for a quiet dot when it is your turn', () => {
     expect(taskHeadStatus(t({ turn: 'me' }))!.dot).toBe('mine');
     expect(taskHeadStatus(t({ turn: 'agent' }))!.dot).toBe('dim');

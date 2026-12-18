@@ -99,6 +99,15 @@ const STATUS: Record<TaskStatus, { text: string; tone: Tone; live?: boolean }> =
 };
 const STARTING: Record<string, string> = { clone: 'waiting for clone', worktree: 'preparing worktree', agent: 'starting agent' };
 
+/**
+ * The agent's reason no longer describes the task: a `waiting` / `idle` verdict that the PR has since
+ * overtaken (in the merge queue, or CI settled), so "waiting on CI" would contradict the status shown.
+ */
+export function staleVerdict(t: TaskView): boolean {
+  return (t.agent_status === 'waiting' || t.agent_status === 'idle')
+    && !['waiting', 'idle', 'stopped'].includes(t.status);
+}
+
 /** The task's status as a row signal. `questions`: how many of its pending permissions are AskUserQuestion prompts. */
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
   const s = t.status;
@@ -112,7 +121,7 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   const out: Signal = { text, tone: STATUS[s].tone, ...(STATUS[s].live ? { live: true } : {}) };
   if (s === 'archived' || s === 'done' || s === 'starting' || s === 'needs_approval') return out;
   // The agent's own reason (from its verdict) as the tooltip.
-  if (t.agent_status && t.agent_status_reason && s !== 'running' && s !== 'waiting_on_ci') out.title = t.agent_status_reason;
+  if (t.agent_status && t.agent_status_reason && s !== 'running' && s !== 'waiting_on_ci' && !staleVerdict(t)) out.title = t.agent_status_reason;
   const sub = subworkShort(t.activity);
   return sub ? { ...out, sub, subFull: subworkSummary(t.activity) ?? sub } : out;
 }

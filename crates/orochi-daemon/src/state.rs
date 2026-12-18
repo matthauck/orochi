@@ -210,6 +210,9 @@ pub struct AppState {
     /// only at a tool boundary, so it may call `ci_status` again before reading it: such a
     /// call returns at once instead of holding the message back ([`crate::ci_status`]).
     pub(crate) ci_released: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
+    /// Per task, the PR head whose settled CI result `ci_status` last gave the agent: a turn
+    /// that ends `waiting` after it knew the result is not woken for it ([`crate::ci_status`]).
+    pub(crate) ci_reported: Mutex<HashMap<orochi_core::TaskId, String>>,
     /// Tasks whose user typed a message while the plan reported extra-usage credits in use:
     /// their next turn may spend them (`pause_on_overage`). Taken when that turn starts.
     pub(crate) overage_consent: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
@@ -284,6 +287,7 @@ impl AppState {
                 webhook_pending: Mutex::new(Default::default()),
                 ci_waits: Mutex::new(Default::default()),
                 ci_released: Mutex::new(Default::default()),
+                ci_reported: Mutex::new(Default::default()),
                 overage_consent: Mutex::new(Default::default()),
                 claude_update: Default::default(),
                 claude_side_jobs: AtomicBool::new(false),

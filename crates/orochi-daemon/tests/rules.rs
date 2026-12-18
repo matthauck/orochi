@@ -98,6 +98,10 @@ fn slash_cmds() -> PrCommandsConfig {
 }
 
 async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
+    setup_harness(rules_toml, pr_commands, FakeHarness::new()).await
+}
+
+async fn setup_harness(rules_toml: &str, pr_commands: PrCommandsConfig, fake: FakeHarness) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let remote = make_bare_remote(tmp.path());
     let cfg_dir = tmp.path().join("cfg");
@@ -132,7 +136,7 @@ async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
         url: base.clone(),
         web_dir: None,
     };
-    let fake = Arc::new(FakeHarness::new());
+    let fake = Arc::new(fake);
     let state = AppState::with_session(config, store, fake.clone(), TOKEN.into(), info);
     tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
     let forge = FakeForge::new("me");
@@ -768,6 +772,97 @@ async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
             .any(|m| m == &format!("CI finished on this PR: {PR_URL}"))
     })
     .await;
+}
+
+/// CI finished while the agent's turn was still running (its verdict is cleared then, so the
+/// rule's `agent_status = waiting` did not match), and the turn then ended `waiting`: the
+/// "resume after CI finishes" wake still comes, and only once for that head.
+#[tokio::test]
+async fn ci_that_finished_during_a_turn_ending_waiting_still_wakes_it_once() {
+    use orochi_forge::ChecksConclusion;
+    use orochi_harness::HarnessEvent;
+    let waiting = || {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "Pushed.\norochi-status: waiting \u{2014} CI running\n".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: orochi_core::Usage::default(),
+            },
+        ]
+    };
+    let cmds = PrCommandsConfig {
+        debounce_secs: 0,
+        ..slash_cmds()
+    };
+    let fake = FakeHarness::scripted(vec![waiting(), waiting(), waiting(), waiting()]);
+    let e = setup_harness("", cmds, fake).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let task_id: orochi_core::TaskId = tid.as_str().into();
+    let patch = orochi_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    e.state.store.update_task(&task_id, &patch).await.unwrap();
+    let key = PrRef::new("origin", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(pr);
+    wait_for("the PR linked", || async {
+        e.poll().await;
+        e.get(&format!("/api/tasks/{tid}")).await.1["pr_number"] == 1
+    })
+    .await;
+
+    // Mid-turn (no verdict), CI finishes: the rule sees no `waiting` task and passes.
+    e.state
+        .store
+        .set_agent_status(&task_id, None)
+        .await
+        .unwrap();
+    e.forge.update_pr(&key, |d| {
+        d.checks.conclusion = ChecksConclusion::Success;
+        d.updated_at = Utc::now() + chrono::Duration::seconds(1);
+    });
+    e.poll().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(e.firings().await.is_empty(), "{:?}", e.firings().await);
+
+    // The turn ends `waiting`, on CI that has already finished: it is woken.
+    let wake = format!("CI finished on this PR: {PR_URL}");
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    wait_for("the CI wake", || async {
+        user_messages(&e, &tid).await.contains(&wake)
+    })
+    .await;
+    // The woken turn ends `waiting` again on the same head: no second wake.
+    wait_for("the woken turn ended", || async {
+        let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+        t["agent_state"] == "idle" && t["turn_count"].as_u64() >= Some(3)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let woken = user_messages(&e, &tid)
+        .await
+        .iter()
+        .filter(|m| **m == wake)
+        .count();
+    assert_eq!(woken, 1);
+    let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert_eq!(t["turn_count"], 3, "{t}");
+    // Its status reads from the PR now that CI is green, not "waiting".
+    assert_eq!(t["status"], "in_review", "{t}");
 }
 
 /// A merge conflict on my PR goes to the PR's work session as a message, not to me as a desktop

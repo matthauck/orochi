@@ -120,7 +120,14 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // does not count) of the PR's current head commit), and one lazily recorded fact, "shipped" (below). Earlier rules win:
 //   archived > done > starting (no session yet) > needs_approval (a pending permission, or waiting_permission) >
 //   running / waiting_on_ci (running and held in `ci_status`) > needs_input (verdict, or waiting_input) > blocked >
-//   errored > merged (the linked PR is merged) > waiting > idle (verdict; stopped if the session is) > the `done` verdict refined below > stopped > idle > new.
+//   errored > merged (the linked PR is merged) > queued (a non-review task's open linked PR is in the merge queue, whatever the verdict
+//   short of `done`, which refines to the same) > waiting > idle (verdict; stopped if the session is) > the `done` verdict refined below > stopped > idle > new.
+// A `waiting` work task whose open PR's CI has settled (`ci_state` success or failure) or that conflicts reads as the
+// PR does, like a pushed `done` task below (`conflicts` > `ci_failed` > `changes_requested` > `approved` > `in_review`): the
+// verdict was most likely about CI, and the PR now says more. While CI is pending or has no checks yet it stays `waiting`.
+// When a work task's turn ends `waiting` and its PR's CI has already finished on a head the agent was not told about by
+// `ci_status`, the daemon refetches the PR and replays `ChecksCompleted` to the rules, so "resume after CI finishes" still
+// wakes it (the event may have come while the turn ran, when no verdict was set); the rule's dedupe keeps it to one wake per head.
 // A `done` review task whose PR is open (or not in the mirror yet) and not mine is `your_verdict` until I review the
 // PR's head commit, then `waiting_on_author` (new commits make it `your_verdict` again); else `review_submitted`. A `done` work task is `unpushed` / `no_pr` per "shipped";
 // pushed with a PR (or `no_pr` with a PR linked since) it is `queued` (in the merge queue) > `conflicts` > `ci_failed` > `changes_requested` >

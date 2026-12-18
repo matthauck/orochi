@@ -277,7 +277,7 @@ Query: `limit` (default 100, clamped to 1..=500; non-numeric is `400`), `forge` 
 Besides the normalized forge events, orochi logs why it tracks a PR: `pr_tracked` (first seen; `author`, `role`; not logged for the bulk first sync of a new forge), `pr_watched` (`reason`: `manual` | `team_reviewed`, with `team`; `until`), `pr_unwatched`, and `pr_dropped` (`reason`: `no_search_match` | `gone`). Each also carries the PR `title`, and is logged at `info` (target `tracking`). Forgetting a PR deletes its earlier events; the `pr_dropped` row is written after, so the feed still says what happened. Events are not pushed over the socket: clients refetch when a `forge_status` event shows a poll finished.
 
 ### `POST /api/forge/poll`
-Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs the poll(s) now and **returns when they finish** (a poll already in progress is awaited, not duplicated).
+Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs the poll(s) now and **returns when they finish** (a poll already in progress is awaited, not duplicated). A manual poll is a full resync: besides the PRs whose `updated_at` moved, it refetches every open PR that matters (mine, reviewed by me, review requested, in the inbox, linked to a live task), since GitHub leaves some changes undated (the merge queue, finished checks, a dismissed review).
 `200 -> ForgeStatus[]` (post-poll status of the polled forges). A failed poll is not an HTTP error: look at `last_poll_ok`/`last_error`. `404` if `forge` is not an enabled forge id.
 
 ## WebSocket events (additions to `docs/api.md`)

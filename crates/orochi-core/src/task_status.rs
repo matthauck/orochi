@@ -110,6 +110,8 @@ pub struct PrFacts {
     pub conflicts: bool,
     /// Open with failing CI.
     pub ci_failed: bool,
+    /// Open with CI finished green (every check passed).
+    pub ci_passed: bool,
     /// Open and in the merge queue.
     pub queued: bool,
     pub review: ReviewDecision,
@@ -167,8 +169,10 @@ impl TaskStatus {
     /// 2. a pending permission
     /// 3. the agent is working (or held waiting on CI)
     /// 4. the agent needs me: a question, blocked, an error
-    /// 5. the linked PR is merged
-    /// 6. the agent's verdict: `waiting`, or `done` refined by review / ship / PR facts
+    /// 5. the linked PR is merged; a work task's open PR is in the merge queue (unless `done`,
+    ///    which refines to the same)
+    /// 6. the agent's verdict: `waiting` (refined by PR facts once the PR's CI has settled or
+    ///    it conflicts), or `done` refined by review / ship / PR facts
     /// 7. otherwise the session's state (idle / stopped / none yet)
     pub fn derive(i: &StatusInputs) -> Self {
         use TaskStatus as S;
@@ -206,7 +210,27 @@ impl TaskStatus {
         if i.pr.is_some_and(|p| p.state == PrState::Merged) {
             return S::Merged;
         }
+        // The forge outranks a soft verdict: a work task whose open PR sits in the merge queue
+        // is there whatever the agent last said (`idle`, `waiting`, none), as with `done` below.
+        let open_pr = i.has_pr && i.pr.is_some_and(|p| p.state == PrState::Open);
+        if open_pr
+            && pr.queued
+            && i.kind != TaskKind::Review
+            && i.verdict != Some(AgentStatus::Done)
+        {
+            return S::Queued;
+        }
         match i.verdict {
+            // `waiting` usually means "on CI": once the PR's CI has settled (or a conflict keeps
+            // it from running) the PR says more than the stale verdict, so refine it like `done`.
+            // While CI is pending or has not started, the agent's word stands.
+            Some(AgentStatus::Waiting)
+                if open_pr
+                    && i.kind != TaskKind::Review
+                    && (pr.conflicts || pr.ci_failed || pr.ci_passed) =>
+            {
+                pr_status(&pr)
+            }
             Some(AgentStatus::Waiting) => S::Waiting,
             Some(AgentStatus::Idle) => match i.agent_state {
                 Some(AgentState::Stopped) => S::Stopped,
@@ -229,21 +253,7 @@ impl TaskStatus {
                 Some(Shipped::Unpushed) => S::Unpushed,
                 Some(Shipped::NoPr) if !i.has_pr => S::NoPr,
                 // A PR linked after the turn ended makes a `no_pr` task "in review".
-                Some(Shipped::NoPr) | Some(Shipped::Pushed) => {
-                    if pr.queued {
-                        S::Queued
-                    } else if pr.conflicts {
-                        S::Conflicts
-                    } else if pr.ci_failed {
-                        S::CiFailed
-                    } else if pr.review == ReviewDecision::ChangesRequested {
-                        S::ChangesRequested
-                    } else if pr.review == ReviewDecision::Approved {
-                        S::Approved
-                    } else {
-                        S::InReview
-                    }
-                }
+                Some(Shipped::NoPr) | Some(Shipped::Pushed) => pr_status(&pr),
                 None => S::Ready,
             },
             // Returned above; listed so the match stays exhaustive.
@@ -310,6 +320,24 @@ impl TaskStatus {
             S::Stopped => "stopped",
             S::New => "new",
         }
+    }
+}
+
+/// Where a work task with an open PR stands, from the PR alone.
+fn pr_status(pr: &PrFacts) -> TaskStatus {
+    use TaskStatus as S;
+    if pr.queued {
+        S::Queued
+    } else if pr.conflicts {
+        S::Conflicts
+    } else if pr.ci_failed {
+        S::CiFailed
+    } else if pr.review == ReviewDecision::ChangesRequested {
+        S::ChangesRequested
+    } else if pr.review == ReviewDecision::Approved {
+        S::Approved
+    } else {
+        S::InReview
     }
 }
 
@@ -494,6 +522,110 @@ mod tests {
             }),
             S::Conflicts
         );
+    }
+
+    #[test]
+    fn merge_queue_outranks_a_soft_verdict() {
+        let queued = PrFacts {
+            queued: true,
+            review: ReviewDecision::Approved,
+            ci_passed: true,
+            ..open_pr()
+        };
+        let with = |verdict, agent_state| {
+            d(StatusInputs {
+                verdict,
+                agent_state,
+                has_pr: true,
+                pr: Some(queued),
+                ..Default::default()
+            })
+        };
+        // The agent said `idle` or `waiting` (or nothing): the queue is where it stands.
+        assert_eq!(with(Some(AgentStatus::Idle), Some(A::Idle)), S::Queued);
+        assert_eq!(with(Some(AgentStatus::Waiting), Some(A::Idle)), S::Queued);
+        assert_eq!(with(None, Some(A::Idle)), S::Queued);
+        assert_eq!(with(None, Some(A::Stopped)), S::Queued);
+        assert_eq!(
+            with(Some(AgentStatus::Done), Some(A::Idle)),
+            S::Ready,
+            "done goes by ship state"
+        );
+        // Still the agent's turn, or it needs me: those win.
+        assert_eq!(with(None, Some(A::Running)), S::Running);
+        assert_eq!(
+            with(Some(AgentStatus::NeedsInput), Some(A::WaitingInput)),
+            S::NeedsInput
+        );
+        assert_eq!(with(Some(AgentStatus::Blocked), Some(A::Idle)), S::Blocked);
+        // Left the queue (dequeued, or merged).
+        let left = |state, queued| {
+            d(StatusInputs {
+                verdict: Some(AgentStatus::Idle),
+                agent_state: Some(A::Idle),
+                has_pr: true,
+                pr: Some(PrFacts {
+                    state,
+                    queued,
+                    ..open_pr()
+                }),
+                ..Default::default()
+            })
+        };
+        assert_eq!(left(PrState::Open, false), S::Idle);
+        assert_eq!(left(PrState::Merged, false), S::Merged);
+        // A review task of someone's queued PR is not mine to ship.
+        let review = StatusInputs {
+            kind: TaskKind::Review,
+            verdict: Some(AgentStatus::Idle),
+            agent_state: Some(A::Idle),
+            has_pr: true,
+            pr: Some(queued),
+            ..Default::default()
+        };
+        assert_eq!(d(review), S::Idle);
+    }
+
+    #[test]
+    fn waiting_gives_way_once_ci_has_settled() {
+        let waiting = |f: fn(&mut PrFacts)| {
+            let mut p = open_pr();
+            f(&mut p);
+            d(StatusInputs {
+                verdict: Some(AgentStatus::Waiting),
+                agent_state: Some(A::Idle),
+                has_pr: true,
+                pr: Some(p),
+                ..Default::default()
+            })
+        };
+        // CI pending or not started: the agent's word stands.
+        assert_eq!(waiting(|_| {}), S::Waiting);
+        assert_eq!(waiting(|p| p.review = ReviewDecision::Approved), S::Waiting);
+        // CI settled: the PR says where it stands.
+        assert_eq!(waiting(|p| p.ci_passed = true), S::InReview);
+        assert_eq!(
+            waiting(|p| {
+                p.ci_passed = true;
+                p.review = ReviewDecision::Approved
+            }),
+            S::Approved
+        );
+        assert_eq!(waiting(|p| p.ci_failed = true), S::CiFailed);
+        // A conflict keeps CI from starting at all.
+        assert_eq!(waiting(|p| p.conflicts = true), S::Conflicts);
+        // No PR in the mirror yet, or no PR: still waiting.
+        let bare = |has_pr| {
+            d(StatusInputs {
+                verdict: Some(AgentStatus::Waiting),
+                agent_state: Some(A::Idle),
+                has_pr,
+                pr: None,
+                ..Default::default()
+            })
+        };
+        assert_eq!(bare(true), S::Waiting);
+        assert_eq!(bare(false), S::Waiting);
     }
 
     #[test]

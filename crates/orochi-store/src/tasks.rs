@@ -285,6 +285,7 @@ fn pr_facts(r: &SqliteRow) -> Result<Option<PrFacts>> {
                 .as_deref(),
         ),
         ci_failed: r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure"),
+        ci_passed: r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("success"),
         queued: r.try_get::<Option<i64>, _>("pr_queued")?.unwrap_or(0) != 0,
         review,
         mine: r.try_get::<Option<String>, _>("pr_my_role")?.as_deref() == Some("author"),
