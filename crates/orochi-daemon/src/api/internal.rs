@@ -325,7 +325,10 @@ pub async fn message_task(
 ) -> ApiResult<Json<Value>> {
     let mut req: crate::agent_tasks::MessageTaskReq = parse_body(&body)?;
     req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
-    Ok(Json(s.agent_message_task(req).await?))
+    // Delivered even if the calling MCP server gives up waiting (see `super::detached`).
+    Ok(Json(
+        super::detached(async move { s.agent_message_task(req).await }).await?,
+    ))
 }
 
 #[derive(Deserialize)]

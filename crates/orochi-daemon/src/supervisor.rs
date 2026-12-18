@@ -20,6 +20,48 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) const QUESTION_SUPERSEDED: &str = "The user sent a message instead of answering \
      this question; read their message (it follows) and do what it says.";
 
+/// A send (or a wait inside one) slower than this is logged with where the time went.
+const SLOW_SEND: Duration = Duration::from_secs(2);
+
+/// How long [`AppState::live_session_handle`] waits for a closed session's runner to finish
+/// cleaning up (a few DB writes) before starting a new session anyway.
+const CLOSED_HANDLE_WAIT: Duration = Duration::from_secs(10);
+
+/// How many sessions a message is offered to when the one it was sent to ends before
+/// taking it: the first plus fresh ones started for it.
+const SEND_ATTEMPTS: usize = 3;
+
+/// How long a failed write waits to see whether the session is ending (then the message is
+/// sent to a new one) before it counts as an error of a live session.
+const CLOSE_AFTER_WRITE_ERROR: Duration = Duration::from_secs(2);
+
+/// Whether `handle` is [closed](SessionHandle::is_closed) within `wait`.
+async fn handle_closes(handle: &SessionHandle, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while !handle.is_closed() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// How [`AppState::deliver`] hands a recorded message to the agent.
+struct Delivery {
+    /// What the agent reads (the message, after any hints put in front of it).
+    agent_text: String,
+    att_files: Vec<orochi_harness::Attachment>,
+    /// Asked to steer into a running turn.
+    steer: bool,
+    /// Steered into the running turn of the session it goes to first.
+    steered: bool,
+    /// Held behind that session's running turn.
+    queued: bool,
+    /// Automated: held while the daemon drains.
+    hold_for_drain: bool,
+}
+
 /// Why a session process is being shut down (decides what happens to its DB state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitMode {
@@ -85,9 +127,19 @@ pub struct SessionHandle {
     /// The harness runs none of the repo's own Claude hooks (`HarnessCapabilities::stop_hook`
     /// is false), so the daemon does ([`crate::repo_hooks`]).
     repo_hooks: bool,
+    /// The runner left its loop: the process is gone or going, and nothing sent to `tx` is
+    /// read any more. Set before the runner's cleanup (`Runner::finish`), which still holds the
+    /// handle registered for a while; [`AppState::ensure_session`] never hands out a closed
+    /// handle, so a message sent meanwhile starts a new session instead of being dropped.
+    closed: AtomicBool,
 }
 
 impl SessionHandle {
+    /// See [`SessionHandle::closed`].
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     /// Remember the `set_status` tool's verdict for the current turn.
     pub(crate) fn set_tool_status(&self, status: AgentStatus, reason: String) {
         *lock(&self.tool_status) = Some((status, reason));
@@ -430,6 +482,7 @@ impl AppState {
             restart_pending: AtomicBool::new(false),
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
+            closed: AtomicBool::new(false),
             repo_hooks: self
                 .harness_for(&session.harness)
                 .map(|h| !h.capabilities().stop_hook)
@@ -545,8 +598,20 @@ impl AppState {
         // session spawned here; wait before taking the spawn lock (startup needs it).
         self.wait_activation(task_id).await;
         self.recover_gone_worktree(task_id).await?;
+        // A live session needs no spawn lock. The lock is global and held through a whole
+        // spawn (which can reap another session to stay under `max_sessions` and wait for the
+        // login-shell environment), so taking it here made every message wait for any task's
+        // session to start.
+        if let Some(h) = self.live_session_handle(task_id).await {
+            return Ok(h);
+        }
+        let waited = Instant::now();
         let _g = self.spawn_lock.lock().await;
-        if let Some(h) = self.session_handle(task_id) {
+        let waited = waited.elapsed();
+        if waited > SLOW_SEND {
+            tracing::info!(%task_id, waited_ms = waited.as_millis() as u64, "waited for the spawn lock");
+        }
+        if let Some(h) = self.live_session_handle(task_id).await {
             return Ok(h);
         }
         let mut task = self.task_not_done(task_id).await?;
@@ -591,6 +656,24 @@ impl AppState {
         }
         self.spawn_session(&task, &cwd, &session, resume.as_deref(), None, None)
             .await
+    }
+
+    /// The task's registered session unless it is [closed](SessionHandle::is_closed). A closed
+    /// one is still registered while its runner cleans up: wait (bounded) for it to go, so a new
+    /// session is not registered over it.
+    async fn live_session_handle(&self, task_id: &TaskId) -> Option<Arc<SessionHandle>> {
+        let deadline = Instant::now() + CLOSED_HANDLE_WAIT;
+        loop {
+            let h = self.session_handle(task_id)?;
+            if !h.is_closed() {
+                return Some(h);
+            }
+            if Instant::now() >= deadline {
+                tracing::warn!(%task_id, "a closed session is still registered; starting a new one");
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Send a user message to a task's agent (resuming the session if needed).
@@ -839,6 +922,7 @@ impl AppState {
                 .queue_while_activating(task_id, text, att_refs, shown)
                 .await;
         }
+        let began = Instant::now();
         let handle = self.ensure_session(task_id).await?;
         // The repo's UserPromptSubmit hooks (a harness that runs none itself): exit 2 refuses a
         // message a user typed, with the hook's stderr as the reason. Rule and task messages
@@ -922,67 +1006,219 @@ impl AppState {
         self.publish(Event::TranscriptAppended {
             entry: entry.clone(),
         });
-        if queued {
-            lock(&handle.held).push((entry.seq, agent_text));
-            // The turn may have ended between the check above and the push.
-            if !handle.running() && !self.is_draining() {
-                let _ = handle.tx.send(Cmd::DeliverHeld);
+        let to_session = began.elapsed();
+        let out = self
+            .deliver(
+                task_id,
+                handle,
+                &entry,
+                Delivery {
+                    agent_text,
+                    att_files,
+                    steer,
+                    steered,
+                    queued,
+                    hold_for_drain,
+                },
+            )
+            .await;
+        let total = began.elapsed();
+        if total > SLOW_SEND {
+            tracing::warn!(
+                %task_id,
+                seq = entry.seq,
+                session_ms = to_session.as_millis() as u64,
+                total_ms = total.as_millis() as u64,
+                ok = out.is_ok(),
+                "slow message send"
+            );
+        }
+        out.map(|queued| (queued, entry))
+    }
+
+    /// Hand the message recorded as `entry` to the task's agent: write it (a new turn, or
+    /// steered into the running one) or hold it behind the running turn. True when held.
+    ///
+    /// A session can end between [`Self::ensure_session`] and the write (an idle reap, a crash,
+    /// a recycle): its runner then never reads the message. That is retried on a fresh session
+    /// (up to [`SEND_ATTEMPTS`] in all). A message that still reaches no agent is marked
+    /// withdrawn, so the transcript does not show it as delivered, and the send fails.
+    async fn deliver(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        mut handle: Arc<SessionHandle>,
+        entry: &TranscriptEntry,
+        d: Delivery,
+    ) -> ApiResult<bool> {
+        let Delivery {
+            agent_text,
+            mut att_files,
+            steer,
+            mut steered,
+            mut queued,
+            hold_for_drain,
+        } = d;
+        for attempt in 1..=SEND_ATTEMPTS {
+            if attempt > 1 {
+                tracing::warn!(%task_id, seq = entry.seq, attempt, "the session ended before taking the message; sending it to a new one");
+                handle = match self.ensure_session(task_id).await {
+                    Ok(h) => h,
+                    Err(e) => {
+                        self.message_not_delivered(task_id, entry, &format!("{e}"))
+                            .await;
+                        return Err(e);
+                    }
+                };
+                // Decide again for the new session (it may already run a resumed turn).
+                let was = (queued, steered);
+                steered = steer && handle.running();
+                queued = !steered
+                    && (handle.running()
+                        || handle.has_held()
+                        || (hold_for_drain && self.is_draining()));
+                if was != (queued, steered) {
+                    self.restate_entry(task_id, entry.seq, queued, steered)
+                        .await;
+                }
             }
-            self.emit_task_updated_quiet(task_id).await;
-            return Ok((true, entry));
-        }
-        if !steered {
-            handle.begin_turn();
-            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
-                .await;
-        }
-        if steered {
-            // The agent may change course: a verdict reported so far could be stale.
-            handle.clear_tool_status();
-        }
-        let (reply, rx) = oneshot::channel();
-        if handle
-            .tx
-            .send(Cmd::Send {
-                text: agent_text,
-                attachments: att_files,
+            if queued {
+                lock(&handle.held).push((entry.seq, agent_text.clone()));
+                // The turn may have ended between the check above and the push.
+                if !handle.running() && !self.is_draining() {
+                    let _ = handle.tx.send(Cmd::DeliverHeld);
+                }
+                if handle.is_closed() {
+                    // The runner is gone and may never deliver it: take it back, unless its
+                    // cleanup already did (and marked it withdrawn).
+                    let mine = {
+                        let mut held = lock(&handle.held);
+                        held.iter()
+                            .position(|(s, _)| *s == entry.seq)
+                            .map(|i| held.remove(i))
+                    };
+                    if mine.is_none() {
+                        return Err(ApiError::Conflict(
+                            "the agent session ended before the message was delivered".into(),
+                        ));
+                    }
+                    continue;
+                }
+                self.emit_task_updated_quiet(task_id).await;
+                return Ok(true);
+            }
+            if !steered {
+                handle.begin_turn();
+                self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                    .await;
+            }
+            if steered {
+                // The agent may change course: a verdict reported so far could be stale.
+                handle.clear_tool_status();
+            }
+            let (reply, rx) = oneshot::channel();
+            let sent = handle.tx.send(Cmd::Send {
+                text: agent_text.clone(),
+                // Only the last attempt may take them; earlier ones that fail never wrote.
+                attachments: if attempt == SEND_ATTEMPTS {
+                    std::mem::take(&mut att_files)
+                } else {
+                    att_files.clone()
+                },
                 steer: steered,
                 seq: (!steered).then_some(entry.seq),
                 reply,
-            })
-            .is_err()
-        {
-            if !steered {
-                handle.end_turn();
-            }
-            return Err(ApiError::Conflict("session is shutting down".into()));
-        }
-        match rx.await {
-            Ok(Ok(())) => {}
-            Ok(Err(msg)) => {
-                if !steered {
-                    handle.end_turn();
+            });
+            let written = match sent {
+                // The runner had stopped reading: never written.
+                Err(_) => None,
+                // Dropped unread when the runner stopped: never written.
+                Ok(()) => rx.await.ok(),
+            };
+            match written {
+                Some(Ok(())) => {
+                    if steered && !handle.running() {
+                        // The turn ended just before the write: claude runs the message as a
+                        // new turn.
+                        handle.begin_turn();
+                        self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                            .await;
+                    }
+                    return Ok(false);
                 }
-                self.system_note(
-                    task_id,
-                    Some(&handle.session_id),
-                    SystemLevel::Error,
-                    format!("failed to send message: {msg}"),
-                )
-                .await;
-                self.set_agent_state(&handle.session_id, task_id, AgentState::Errored)
+                Some(Err(msg)) => {
+                    if !steered {
+                        handle.end_turn();
+                    }
+                    // The write failed because the process is gone (a broken pipe): its runner
+                    // stops right after, and the message goes to a new session.
+                    if handle_closes(&handle, CLOSE_AFTER_WRITE_ERROR).await {
+                        tracing::warn!(%task_id, error = %msg, "writing the message failed as its session ended");
+                        continue;
+                    }
+                    self.system_note(
+                        task_id,
+                        Some(&handle.session_id),
+                        SystemLevel::Error,
+                        format!("failed to send message: {msg}"),
+                    )
                     .await;
-                return Err(ApiError::Internal(msg));
+                    self.message_not_delivered(task_id, entry, &msg).await;
+                    self.set_agent_state(&handle.session_id, task_id, AgentState::Errored)
+                        .await;
+                    return Err(ApiError::Internal(msg));
+                }
+                None => {
+                    if !steered {
+                        handle.end_turn();
+                    }
+                }
             }
-            Err(_) => return Err(ApiError::Conflict("session ended".into())),
         }
-        if steered && !handle.running() {
-            // The turn ended just before the write: claude runs the message as a new turn.
-            handle.begin_turn();
-            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
-                .await;
+        let why = "the agent session ended before the message was delivered";
+        self.system_note(
+            task_id,
+            Some(&handle.session_id),
+            SystemLevel::Error,
+            format!("{why}; it was not sent ({SEND_ATTEMPTS} attempts)"),
+        )
+        .await;
+        self.message_not_delivered(task_id, entry, why).await;
+        Err(ApiError::Conflict(format!("{why}; send it again")))
+    }
+
+    /// Mark a message the agent never got as withdrawn (the transcript no longer shows it as
+    /// delivered), and log why.
+    async fn message_not_delivered(&self, task_id: &TaskId, entry: &TranscriptEntry, why: &str) {
+        tracing::warn!(%task_id, seq = entry.seq, reason = why, "message not delivered");
+        let text = match &entry.kind {
+            TranscriptKind::UserMessage { text, .. } => text.clone(),
+            _ => String::new(),
+        };
+        self.withdraw_entries(
+            task_id,
+            vec![(entry.seq, text)],
+            WithdrawReason::SessionEnded,
+        )
+        .await;
+    }
+
+    /// Update the `queued` / `steered` flags of a recorded user message.
+    async fn restate_entry(&self, task_id: &TaskId, seq: u64, queued: bool, steered: bool) {
+        if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
+            if let TranscriptKind::UserMessage {
+                queued: q,
+                steered: st,
+                ..
+            } = &mut e.kind
+            {
+                *q = queued;
+                *st = steered;
+            }
+            match self.store.upsert_transcript(&e).await {
+                Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                Err(err) => tracing::warn!(error = %err, "restating a message failed"),
+            }
         }
-        Ok((false, entry))
     }
 
     /// A message sent while the task's first session is being prepared: append it as `queued`
@@ -2088,6 +2324,11 @@ impl Runner {
                 }
             }
         }
+        self.handle.closed.store(true, Ordering::SeqCst);
+        // Commands still in the channel were never run: a `Send` among them gets its reply
+        // dropped, which tells the sender the message was not written.
+        rx.close();
+        while rx.try_recv().is_ok() {}
         self.finish(code).await;
         if let Some(r) = shutdown_reply {
             let _ = r.send(());

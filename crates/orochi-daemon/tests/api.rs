@@ -1431,6 +1431,150 @@ async fn hook_snapshot_waits_for_a_running_subagent() {
     assert_eq!(r["turn"]["files_touched"], json!(["a.txt", "b.txt"]));
 }
 
+/// A message to a task whose session is up is written at once, even while another task's
+/// session takes long to start (the spawn lock is global and held through a whole spawn).
+#[tokio::test]
+async fn send_to_a_live_session_does_not_wait_for_another_spawn() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap();
+    let a = e.new_task(rid, "a").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let b = e.new_task(rid, "b").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.wait_turns(&a, 1).await;
+    e.wait_turns(&b, 1).await;
+    // Both sessions go away; A's comes back, B's next message has to start one.
+    assert_eq!(e.state.reap_idle(Duration::ZERO).await, 2);
+    let (st, _) = e
+        .post(&format!("/api/tasks/{a}/messages"), json!({"text": "wake"}))
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&a, 2).await;
+    assert!(e.state.session_handle(&TaskId(b.clone())).is_none());
+
+    e.fake.hold_spawns(true);
+    let slow = {
+        let (http, url) = (e.http.clone(), format!("{}/api/tasks/{b}/messages", e.base));
+        tokio::spawn(async move {
+            http.post(url)
+                .bearer_auth(TOKEN)
+                .json(&json!({"text": "to b"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        })
+    };
+    wait_for("b's spawn to hang", || async {
+        e.fake.spawns_waiting() == 1
+    })
+    .await;
+    let (st, v) = tokio::time::timeout(
+        Duration::from_secs(10),
+        e.post(&format!("/api/tasks/{a}/messages"), json!({"text": "to a"})),
+    )
+    .await
+    .expect("a send to a live session waited for another task's spawn");
+    assert_eq!(st, 202, "{v}");
+    e.wait_turns(&a, 3).await;
+
+    e.fake.release_spawns();
+    assert_eq!(slow.await.unwrap(), 202);
+    e.wait_turns(&b, 2).await;
+}
+
+/// The session dies as the message is written to it (a broken pipe): the message goes to a
+/// new session instead of being reported as sent and lost.
+#[tokio::test]
+async fn message_to_a_dying_session_goes_to_a_new_one() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let tid = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "first")
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.wait_turns(&tid, 1).await;
+    e.fake.fail_sends(1);
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    e.wait_turns(&tid, 2).await;
+    assert_eq!(e.fake.resumed(), vec!["fake-0".to_string()]);
+    assert_eq!(e.fake.sent().last().map(String::as_str), Some("again"));
+    let users = transcript_users(&e, &tid).await;
+    let last = users.last().unwrap();
+    assert_eq!(last["text"], "again", "{last}");
+    assert!(last.get("withdrawn").is_none(), "{last}");
+    assert_eq!(
+        users.iter().filter(|u| u["text"] == "again").count(),
+        1,
+        "recorded once"
+    );
+}
+
+/// A message no session takes is marked withdrawn and the send fails, so the transcript never
+/// shows an undelivered message as sent (and sending it again is not a duplicate).
+#[tokio::test]
+async fn message_no_session_takes_is_withdrawn_and_the_send_fails() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let tid = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "first")
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.wait_turns(&tid, 1).await;
+    e.fake.fail_sends(3);
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "lost?"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not delivered")
+            || v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("before the message was delivered"),
+        "{v}"
+    );
+    let users = transcript_users(&e, &tid).await;
+    let last = users.last().unwrap();
+    assert_eq!(last["text"], "lost?", "{last}");
+    assert_eq!(last["withdrawn"], true, "{last}");
+    assert!(last.get("queued").is_none_or(|q| q == false), "{last}");
+    // Sending it again works, and the transcript shows one delivered copy.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "lost?"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("the resent message's turn", || async {
+        e.fake.sent().last().map(String::as_str) == Some("lost?")
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn reap_resume_and_restart_recovery() {
     let e = setup().await;
@@ -3016,6 +3160,14 @@ async fn agents_list_and_message_related_tasks() {
     .await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["task_id"], top.as_str(), "{v}");
+    assert_eq!(v["queued"], false, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Delivered to task"),
+        "{v}"
+    );
     e.wait_turns(&top, 2).await;
     let users = transcript_users(&e, &top).await;
     let entry = users.last().unwrap();
