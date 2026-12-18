@@ -374,6 +374,8 @@ pub(crate) mod tests {
             lines_changed_since_sent: false,
             current_start_line: Some(s),
             current_end_line: Some(e),
+            report_item: None,
+            reactions: vec![],
         }
     }
 

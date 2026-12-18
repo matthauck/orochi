@@ -7,7 +7,7 @@
 </script>
 
 {#if c}
-  <button class="chip" data-comment-ref={id} onclick={() => jumpToComment(c)} title={c.body} aria-label="Open comment on {commentChipLabel(c)} in the diff">
+  <button class="chip" data-comment-ref={id} onclick={() => jumpToComment(c)} title={c.body} aria-label="Open comment on {commentChipLabel(c)}">
     <span aria-hidden="true">💬</span> {commentChipLabel(c)}
   </button>
 {:else}

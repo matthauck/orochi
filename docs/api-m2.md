@@ -30,9 +30,15 @@ Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus th
   "outdated": false,                 // true when the quote can no longer be found anywhere in the latest snapshot ("new" side only)
   "lines_changed_since_sent": false, // true when status != pending, a snapshot with n >= sent_in_turn exists, and `outdated` is true (the commented code was edited or removed)
   "current_start_line": 14,          // where the quote is now (latest snapshot); equals anchor lines until moved; null when outdated
-  "current_end_line": 16
+  "current_end_line": 16,
+  "report_item": null,               // a comment on a report item (docs/report.md): the item's id; see "Comments on report items"
+  "reactions": []                    // the user's emoji reactions, in the order added (a glyph or a `:shortcode:`); never sent to the agent
 }
 ```
+
+### Comments on report items
+
+A comment can discuss an item of the task's report (docs/report.md) instead of diff lines: `report_item` is the item's id. It is an ordinary comment otherwise (pending / sent / resolved, threads, `comment_reply`, Send), but it has no lines: its `anchor` is a placeholder (`snapshot: "live"`, `path: ""`, lines 1-1, `side: "new"`), its `quote` is `[<the item's title when the thread started>]`, it is never re-anchored (`outdated` stays false), and diff views leave it out. Every reply in its thread is on the same item.
 
 ## Endpoints
 
@@ -46,11 +52,14 @@ Request:
   "quote": ["...", "...", "..."], "body": "text", "reply_to": null }
 ```
 `reply_to` optional. Creates a `pending` comment. `400` if `body` is blank, `start_line < 1`, `end_line < start_line`, `quote.length != end_line - start_line + 1`, or `side` invalid; `404` unknown task or `reply_to`.
+
+On a report item, send `{ "report_item": "<item id>", "body": "text", "reply_to": null }` instead (no `anchor` or `quote`: the server fills them in). `400` when both or neither of `anchor`/`quote` and `report_item` are given, or when `reply_to` is a comment on something else (a reply stays on its thread's item or lines); `404` unknown item.
 `201` -> `Comment`. Emits `comment_created`.
 
 ### `PATCH /api/tasks/:id/comments/:cid`
-Request (all optional): `{ "body": "new text", "status": "resolved" }`.
+Request (all optional): `{ "body": "new text", "status": "resolved", "reactions": ["👍"] }`.
 - `body`: only while `pending` (else `409`).
+- `reactions`: replaces the list, in any status (agent replies too). Each is trimmed; blanks, whitespace inside or over 64 bytes are `400`, as are more than 20; duplicates collapse (first wins).
 - `status`: `"resolved"` from `pending` or `sent`; `"sent"` reopens a `resolved` comment that had been sent (`409` if it was never sent); `"pending"` is only accepted as a no-op on a pending comment. Sending is done through `/send`, never by PATCH.
 - Resolving / reopening applies to the whole thread: the root comment and every reply (found via `reply_to`) get the same transition, and `comment_updated` is emitted for each comment that changed. Clients show one Resolve/Unresolve control per thread.
 `200` -> `Comment`. Emits `comment_updated`. `404` unknown.
@@ -86,6 +95,9 @@ Emits `comments_sent`, `transcript_appended` (the user message), and the usual t
 [c:<id>] <path>:<range> <place>[ (reply to [c:<parent id>])]
 <body>
 
+[c:<id>] report item [r:<item id>] "<title>"[ (reply to [c:<parent id>])]   <- a comment on a report item
+<body>
+
 [c:<id>] ...
 
 Overall:                                      <- only if note is non-blank
@@ -102,8 +114,9 @@ Overall:                                      <- only if note is non-blank
   - `side == "new"`, otherwise: `@ <first 12 characters of anchor.snapshot>` (the snapshot commit the lines were seen in).
   - `side == "old"`: `(old side, base <first 12 characters of the task's base_commit>)`; just `(old side)` when the task has no `base_commit`. Old-side lines belong to the base version of the file.
 - A comment with `reply_to` set (a reply the user writes to an earlier thread) gets ` (reply to [c:<reply_to>])` appended to its first line.
+- A comment on a report item names it as `[r:<report_item>]`, the handle the report tool also accepts as an id, followed by `quote[0]` (the item's title) as a JSON-style quoted string (`"` and `\\` escaped).
 - `<body>` and `<note>` are trimmed of leading/trailing whitespace; their internal text (including newlines) is verbatim.
-- Order: `anchor.path` (byte order), `anchor.start_line`, `created_at`, id.
+- Order: `anchor.path` (byte order), `anchor.start_line`, `created_at`, id. (Comments on report items have path `""`, so they come first.)
 
 Example (two comments plus a note; task base commit `9e1d5a7c3b2f0011...`):
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cancelEditor, diffSel, saveEditor } from '../lib/app.svelte';
+  import EmojiComplete from './EmojiComplete.svelte';
 
   let { label, flush = false }: { label: string; flush?: boolean } = $props();
   let text = $state(diffSel.editor?.text ?? '');
@@ -41,7 +42,10 @@
 
 <div class="editor" class:flush data-editor>
   <div class="hd"><span class="mono">{label}</span><span class="dim">{editing ? 'edit pending comment' : diffSel.editor?.mode === 'reply' ? 'reply (new comment)' : 'new comment, sent to the agent right away'}</span></div>
-  <textarea bind:this={el} bind:value={text} rows="3" onkeydown={onKey} placeholder="Comment for the agent…"></textarea>
+  <div class="field">
+    <EmojiComplete {el} bind:value={text} />
+    <textarea bind:this={el} bind:value={text} rows="3" onkeydown={onKey} placeholder="Comment for the agent… (:emoji)"></textarea>
+  </div>
   <div class="row">
     {#if editing}
       <span class="dim"><kbd>⏎</kbd> save · <kbd>⇧⏎</kbd> newline · <kbd>esc</kbd> cancel</span>
@@ -64,7 +68,8 @@
   .editor.flush { margin: 6px 0 0; }
   .hd { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; font-size: var(--fs-xs); }
   .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
-  textarea { width: 100%; resize: vertical; min-height: 56px; }
+  .field { position: relative; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 56px; }
   .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .sp { flex: 1; }
   @media (max-width: 800px) {

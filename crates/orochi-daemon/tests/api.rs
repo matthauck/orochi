@@ -10483,3 +10483,156 @@ async fn task_report_records_shares_answers_and_flows_down() {
     );
     assert!(!first.contains("in their own table"), "superseded: {first}");
 }
+
+/// A comment on a report item: a thread like a diff comment's, named in the steer by the item's
+/// `[r:<id>]` handle, answered with `comment_reply`; reactions are the user's and stay local.
+#[tokio::test]
+async fn report_item_comments_thread_and_reactions() {
+    let env = setup().await;
+    let e = &env;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let tid = e.new_task(&rid, "t").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = e.state.session_token_for_test(&session.id);
+    let internal = |path: &str, mut body: Value| {
+        body["session_id"] = json!(session.id);
+        let req = e
+            .http
+            .post(format!("{}{path}", e.base))
+            .bearer_auth(&agent)
+            .json(&body);
+        async move {
+            let r = req.send().await.unwrap();
+            let st = r.status().as_u16();
+            (st, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (st, v) = internal(
+        "/internal/report",
+        json!({"items": [{"kind": "decision", "status": "held", "title": "Keep a \"table\""}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let item = v["items"][0]["id"].as_str().unwrap().to_string();
+    let base = format!("/api/tasks/{tid}/comments");
+
+    // Either lines or an item, not both, and only an item of this task.
+    for bad in [
+        json!({"report_item": item, "anchor": {"snapshot": "live", "path": "a", "start_line": 1, "end_line": 1, "side": "new"}, "quote": ["x"], "body": "b"}),
+        json!({"body": "b"}),
+        json!({"report_item": item, "body": "  "}),
+    ] {
+        let (st, v) = e.post(&base, bad).await;
+        assert_eq!(st, 400, "{v}");
+    }
+    let (st, _) = e
+        .post(&base, json!({"report_item": "nope", "body": "b"}))
+        .await;
+    assert_eq!(st, 404);
+
+    let (st, c) = e
+        .post(
+            &base,
+            json!({"report_item": item, "body": "Why not a view? :tada:"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{c}");
+    assert_eq!(c["report_item"], item.as_str());
+    assert_eq!(c["quote"], json!(["Keep a \"table\""]));
+    assert_eq!(c["anchor"]["path"], "");
+    assert_eq!(c["reactions"], json!([]));
+    let cid = c["id"].as_str().unwrap().to_string();
+
+    // Sending names the item; the agent can use the id in the report tool.
+    let (st, v) = e.post(&format!("{base}/send"), json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let msg = v["message_text"].as_str().unwrap();
+    assert!(
+        msg.contains(&format!(
+            "[c:{cid}] report item [r:{item}] \"Keep a \\\"table\\\"\"\nWhy not a view? :tada:"
+        )),
+        "{msg}"
+    );
+    let (st, v) = internal(
+        "/internal/report",
+        json!({"items": [{"id": format!("[r:{item}]"), "status": "settled"}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "the [r:] handle names the item: {v}");
+
+    // The agent answers in the thread; the reply is on the same item.
+    let (st, r) = internal(
+        "/internal/comment-reply",
+        json!({"comment_id": cid, "body": "A view cannot carry responses."}),
+    )
+    .await;
+    assert_eq!(st, 201, "{r}");
+    let reply_id = r["comment_id"].as_str().unwrap().to_string();
+    let (_, cs) = e.get(&base).await;
+    let reply = cs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == reply_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(reply["report_item"], item.as_str());
+    assert_eq!(reply["author"], "agent");
+
+    // The user replies on the item; a line anchor on that thread is refused.
+    let (st, v) = e
+        .post(
+            &base,
+            json!({"report_item": item, "reply_to": reply_id, "body": "ok 👍"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["reply_to"], reply_id.as_str());
+    let (st, _) = e
+        .post(
+            &base,
+            json!({"anchor": {"snapshot": "live", "path": "a", "start_line": 1, "end_line": 1, "side": "new"},
+                   "quote": ["x"], "reply_to": cid, "body": "b"}),
+        )
+        .await;
+    assert_eq!(st, 400);
+
+    // Reactions: set on any status, trimmed and deduplicated; junk refused.
+    let path = format!("{base}/{reply_id}");
+    let (st, v) = e
+        .req(
+            "PATCH",
+            &path,
+            Some(json!({"reactions": ["👍", " 🎉", "👍"]})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["reactions"], json!(["👍", "🎉"]));
+    assert_eq!(v["status"], "sent");
+    let (st, _) = e
+        .req("PATCH", &path, Some(json!({"reactions": ["not one"]})))
+        .await;
+    assert_eq!(st, 400);
+    let (_, cs) = e.get(&base).await;
+    let got = cs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == reply_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(got["reactions"], json!(["👍", "🎉"]));
+    let (st, v) = e.req("PATCH", &path, Some(json!({"reactions": []}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["reactions"], json!([]));
+}

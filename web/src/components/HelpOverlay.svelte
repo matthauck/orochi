@@ -9,7 +9,8 @@
     { id: 'step', title: 'Prev/next ([ ])', blurb: '[ and ] step back and forward within the current view.' },
     { id: 'all', title: 'Everywhere', blurb: '' },
     { id: 'diff', title: 'Diff', blurb: 'On the Diff tab and a PR\'s Files changed tab: file tree (g f), line cursor. Find (ctrl-f) also works in the transcript, PR overview, Rules and Repos.' },
-    { id: 'comments', title: 'Comments', blurb: 'On a focused comment card.' },
+    { id: 'report', title: 'Report', blurb: 'On the Report tab, for the selected item. Keys that do not apply to an item (fix on a decision, say) do nothing on it; the hint line under the report lists the ones that do.' },
+    { id: 'comments', title: 'Comments', blurb: 'On a focused comment card (diff or report).' },
   ] as const;
 
   function sectionOf(b: Binding): (typeof SECTIONS)[number]['id'] {
@@ -20,6 +21,7 @@
       if (first[0] === '[' || first[0] === ']') return b.scope === 'diff' && b.command.startsWith('comment') ? 'comments' : 'step';
     }
     if (b.scope === 'comment') return 'comments';
+    if (b.scope === 'report') return 'report';
     if (b.scope === 'diff' || b.scope === 'select' || b.scope === 'files' || b.scope === 'tree' || b.scope === 'find') return 'diff';
     return 'all';
   }

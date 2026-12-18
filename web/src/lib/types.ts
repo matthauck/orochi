@@ -838,6 +838,11 @@ export interface Comment {
   lines_changed_since_sent: boolean;
   current_start_line: number | null;
   current_end_line: number | null;
+  /** A comment on a report item (docs/report.md) instead of diff lines: the item's id. Its anchor is a
+   * placeholder (path `""`) and its quote the item's title. Absent from older daemons. */
+  report_item?: string | null;
+  /** The user's emoji reactions (glyphs or `:shortcode:`s), in the order added. Never sent to the agent. */
+  reactions?: string[];
 }
 
 // ---------- Task report (docs/report.md) ----------
@@ -878,12 +883,11 @@ export interface SendReportResult {
   queued: boolean;
 }
 
-export interface NewComment {
-  anchor: CommentAnchor;
-  quote: string[];
+/** A comment on diff lines (`anchor` + `quote`) or on a report item (`report_item`). */
+export type NewComment = ({ anchor: CommentAnchor; quote: string[]; report_item?: never } | { report_item: string; anchor?: never; quote?: never }) & {
   body: string;
   reply_to?: string | null;
-}
+};
 
 export interface SendCommentsResult {
   message_text: string;

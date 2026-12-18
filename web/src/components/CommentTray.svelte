@@ -36,7 +36,11 @@
       <div class="list">
         {#each pending as c (c.id)}
           <div class="item">
-            <button class="ghost link mono" onclick={() => jumpToComment(c)} title="Jump to this comment in the diff">{c.anchor.path}:{rangeLabel(c.anchor)}{c.anchor.side === 'old' ? ' (old)' : ''}</button>
+            {#if c.report_item}
+              <button class="ghost link item" onclick={() => jumpToComment(c)} title="Open this comment in the Report tab">report: {c.quote[0] ?? 'item'}</button>
+            {:else}
+              <button class="ghost link mono" onclick={() => jumpToComment(c)} title="Jump to this comment in the diff">{c.anchor.path}:{rangeLabel(c.anchor)}{c.anchor.side === 'old' ? ' (old)' : ''}</button>
+            {/if}
             <span class="txt">{c.body}</span>
             <button class="ghost" onclick={() => deleteComment(c)} aria-label="Delete comment" title="Delete">✕</button>
           </div>
@@ -58,6 +62,7 @@
   .list { overflow-y: auto; padding: 0 12px; min-height: 0; }
   .item { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); }
   .link { color: var(--accent); padding: 0 4px; white-space: nowrap; max-width: 55%; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+  .link.item { direction: ltr; }
   .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); }
   .foot { display: flex; gap: 8px; align-items: flex-end; padding: 6px 12px 8px; }
   .foot textarea { flex: 1; resize: none; }

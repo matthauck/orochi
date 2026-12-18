@@ -1,6 +1,6 @@
 use super::{parse_body, parse_body_or_empty};
 use crate::client_sessions::Caller;
-use crate::comments::{CommentPatch, NewComment};
+use crate::comments::{CommentPatch, CommentTarget, NewComment};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Extension;
 use axum::Json;
-use orochi_core::{Comment, CommentAnchor, CommentId, CommentStatus, TaskId};
+use orochi_core::{Comment, CommentAnchor, CommentId, CommentStatus, ReportItemId, TaskId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -33,8 +33,14 @@ pub async fn list(
 
 #[derive(Deserialize)]
 struct CreateReq {
-    anchor: CommentAnchor,
-    quote: Vec<String>,
+    /// Diff lines (with `quote`), or…
+    #[serde(default)]
+    anchor: Option<CommentAnchor>,
+    #[serde(default)]
+    quote: Option<Vec<String>>,
+    /// …a report item (docs/report.md).
+    #[serde(default)]
+    report_item: Option<ReportItemId>,
     body: String,
     #[serde(default)]
     reply_to: Option<CommentId>,
@@ -46,12 +52,25 @@ pub async fn create(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Comment>)> {
     let req: CreateReq = parse_body(&body)?;
+    let target = match (req.anchor, req.quote, req.report_item) {
+        (None, None, Some(item)) => CommentTarget::ReportItem(item),
+        (Some(anchor), Some(quote), None) => CommentTarget::Lines { anchor, quote },
+        (_, _, Some(_)) => {
+            return Err(ApiError::BadRequest(
+                "a comment on a report item takes no anchor or quote".into(),
+            ))
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "give anchor and quote, or report_item".into(),
+            ))
+        }
+    };
     let c = s
         .create_comment(
             &TaskId(id),
             NewComment {
-                anchor: req.anchor,
-                quote: req.quote,
+                target,
                 body: req.body,
                 reply_to: req.reply_to,
             },
@@ -66,6 +85,8 @@ struct PatchReq {
     body: Option<String>,
     #[serde(default)]
     status: Option<CommentStatus>,
+    #[serde(default)]
+    reactions: Option<Vec<String>>,
 }
 
 pub async fn patch(
@@ -81,6 +102,7 @@ pub async fn patch(
             CommentPatch {
                 body: req.body,
                 status: req.status,
+                reactions: req.reactions,
             },
         )
         .await?;

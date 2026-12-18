@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { awaitsYou, composeResponses, heldCount, navOrder, parseRef, pendingCount, refLabel, sections } from './report';
+import { CHOICE_KEY, awaitsYou, composeResponses, heldCount, keyHints, navOrder, parseRef, pendingCount, refLabel, sections } from './report';
+import { DEFAULT_BINDINGS } from './keymap';
+import { REGISTRY } from './commands';
 import type { ReportItem } from './types';
 
 let n = 0;
@@ -54,7 +56,50 @@ describe('composeResponses', () => {
     const it1 = item({ id: 'I1', title: 'Rename foo', response: { choice: 'decline', note: ' keep the old name ', at: '1', sent_at: null } });
     const it2 = item({ id: 'I2', kind: 'decision', status: 'held', title: 'Use a table', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
     const m = composeResponses([it1, it2]);
-    expect(m).toContain('- review "Rename foo" (fixed, id I1): leave it (decline). keep the old name');
-    expect(m).toContain('- decision "Use a table" (held, id I2): accept\n');
+    expect(m).toContain('- review [r:I1] "Rename foo" (fixed): leave it (decline). keep the old name');
+    expect(m).toContain('- decision [r:I2] "Use a table" (held): accept\n');
+  });
+});
+
+describe('report key hints', () => {
+  // Every key the hint line shows must be bound in the report scope (or be the global j / k) to a command
+  // the Report tab handles, so no advertised key is dead.
+  const reportKeys = new Map(DEFAULT_BINDINGS.filter((b) => b.scope === 'report').map((b) => [b.keys, b.command]));
+  const tokenOf: Record<string, string> = { '↵': 'enter', 'ctrl ↵': 'ctrl-enter' };
+  const keysOf = (it: ReportItem | undefined, sendable = false) => keyHints(it, sendable).flatMap((h) => h.keys);
+
+  it('only lists keys that are bound on the Report tab', () => {
+    const all = [
+      item({ kind: 'review', status: 'held', refs: ['a.rs:1'] }),
+      item({ kind: 'review', status: 'fixed', response: { choice: 'fix', note: null, at: '0', sent_at: null } }),
+      item({ kind: 'decision', status: 'held' }),
+      item({ kind: 'follow_up', status: 'open' }),
+      item({ kind: 'follow_up', status: 'dismissed' }),
+      item({ kind: 'decision', status: 'settled', source: { task_id: 'K', item_id: 'X', title: 'kid' } }),
+      undefined,
+    ];
+    for (const it of all) {
+      for (const k of keysOf(it, true)) {
+        const cmd = reportKeys.get(tokenOf[k] ?? k);
+        expect(cmd, `${k} on ${it?.kind}/${it?.status}`).toMatch(/^report\./);
+        expect(REGISTRY.has(cmd!), cmd).toBe(true);
+      }
+    }
+  });
+
+  it('shows each kind the keys it takes: c comments on every item', () => {
+    expect(keysOf(item({ kind: 'review', status: 'held' }))).toEqual(['j', 'k', '↵', 'a', 'f', 'd', 'e', 'c']);
+    expect(keysOf(item({ kind: 'decision', status: 'held', refs: ['x.rs'] }))).toEqual(['j', 'k', '↵', 'a', 'e', 'c', 'o']);
+    expect(keysOf(item({ kind: 'follow_up', status: 'open' }))).toEqual(['j', 'k', '↵', 't', 'd', 'c']);
+    expect(keysOf(item({ kind: 'follow_up', status: 'done' }))).toEqual(['j', 'k', '↵', 'c']);
+    expect(keysOf(item({ kind: 'decision', status: 'held', source: { task_id: 'K', item_id: 'X', title: 'kid' } }))).toEqual(['j', 'k', '↵', 'o', 'c']);
+    expect(keysOf(item({ kind: 'review', response: { choice: 'accept', note: null, at: '0', sent_at: null } }))).toContain('u');
+    expect(keysOf(undefined, true)).toEqual(['j', 'k', '↵', 'ctrl ↵']);
+  });
+
+  it('gives each response its own key, with c left for comments', () => {
+    expect(CHOICE_KEY).toEqual({ accept: 'a', fix: 'f', decline: 'd', change: 'e' });
+    expect(reportKeys.get('c')).toBe('report.comment');
+    expect(reportKeys.get('e')).toBe('report.change');
   });
 });

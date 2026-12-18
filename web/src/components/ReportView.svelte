@@ -2,8 +2,10 @@
   // The Report tab (docs/report.md): decisions, review results and follow-ups the agent recorded, answered here
   // and sent back to it in one message.
   import { tick } from 'svelte';
-  import { openReportRef, openTask, reportCtl, reportFor, respondReport, sendReport, setFollowUpStatus, startTaskFromFollowUp, store, toast, ui } from '../lib/app.svelte';
-  import { CHOICES, CHOICE_LABEL, CHOSEN_LABEL, STATUS_LABEL, awaitsYou, heldCount, isPending, navOrder, parseRef, pendingCount, refLabel, sections } from '../lib/report';
+  import { commentOnReportItem, diffSel, pendingComments, openReportRef, openTask, reportComments, reportCtl, reportFor, reportJump, respondReport, sendReport, setFollowUpStatus, shownStatus, startTaskFromFollowUp, store, toast, ui, type ReportAct } from '../lib/app.svelte';
+  import { CHOICES, CHOICE_KEY, CHOICE_LABEL, CHOSEN_LABEL, STATUS_LABEL, awaitsYou, heldCount, isPending, keyHints, navOrder, parseRef, pendingCount, refLabel, sections } from '../lib/report';
+  import CommentCard from './CommentCard.svelte';
+  import CommentEditor from './CommentEditor.svelte';
   import { relTime } from '../lib/format';
   import type { ReportChoice, ReportItem, TaskView } from '../lib/types';
 
@@ -79,18 +81,29 @@
     await respondReport(it, choice, isPending(it) ? (it.response?.note ?? undefined) : undefined);
   }
 
-  function act(what: 'accept' | 'fix' | 'decline' | 'change' | 'task' | 'open' | 'undo') {
+  /** Open a comment thread on the item: the editor shows under it. */
+  async function startComment(it: ReportItem) {
+    if (!expanded.has(it.id)) toggle(it.id);
+    noting = null;
+    commentOnReportItem(it);
+  }
+
+  /** A key on the selected item. Keys an item does not take say so instead of doing nothing. */
+  function act(what: ReportAct) {
     const it = byId(selected);
     if (!it) return order.length ? select(order[0].id) : undefined;
     if (what === 'open') return openItem(it);
+    if (what === 'comment') return void startComment(it);
     if (it.kind === 'follow_up') {
-      if (what === 'task') return startTaskFromFollowUp(it);
+      if (what === 'task') return it.status === 'open' ? startTaskFromFollowUp(it) : toast('Reopen the follow-up to start a task from it');
       if (what === 'decline') return void setFollowUpStatus(it, it.status === 'dismissed' ? 'open' : 'dismissed');
-      return;
+      return toast('A follow-up takes no response: d dismisses it, t starts a task, c comments');
     }
-    if (what === 'undo') return isPending(it) ? void respondReport(it, null) : undefined;
-    if (what === 'task') return;
+    if (it.source) return toast('Answer this in its subtask');
+    if (what === 'undo') return isPending(it) ? void respondReport(it, null) : toast('No pending response to clear');
+    if (what === 'task') return toast('Only a follow-up starts a task');
     if (what === 'change' && it.kind === 'review') return void openNote(it);
+    if (!CHOICES[it.kind].includes(what)) return toast(it.kind === 'decision' ? 'A decision takes accept (a) or change (e)' : 'A review item takes accept (a), fix (f) or leave (d)');
     void choose(it, what);
   }
   function openItem(it: ReportItem) {
@@ -105,6 +118,24 @@
     await sendReport(task.id);
     sending = false;
   }
+
+  // Reveal what a comment chip, the tray or a `[r:<id>]` link asked for: open its item, focus the comment.
+  $effect(() => {
+    const id = reportJump.item;
+    if (!id || !items.some((i) => i.id === id)) return;
+    const comment = reportJump.comment;
+    reportJump.item = null;
+    reportJump.comment = null;
+    if (sec.superseded.some((i) => i.id === id)) showSuperseded = true;
+    if (sec.closed.some((i) => i.id === id)) showClosed = true;
+    if (!expanded.has(id)) toggle(id);
+    select(id);
+    if (comment) void tick().then(() => {
+      const el = scroller?.querySelector<HTMLElement>(`[data-comment="${comment}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+      el?.focus();
+    });
+  });
 
   $effect(() => {
     reportCtl.move = move;
@@ -142,6 +173,8 @@
 {#snippet row(it: ReportItem)}
   {@const open = expanded.has(it.id)}
   {@const resp = it.response}
+  {@const thread = reportComments(task.id, it.id)}
+  {@const writing = diffSel.editor?.reportItem === it.id && diffSel.editor.mode !== 'edit' ? diffSel.editor : null}
   <li class="item {it.kind} s-{it.status}" class:sel={selected === it.id} class:open class:awaits={awaitsYou(it)} data-item={it.id}>
     <button class="line" aria-expanded={open} onclick={() => { select(it.id, false); toggle(it.id); ui.focus = 'pane'; }}>
       {@render mark(it)}
@@ -149,6 +182,7 @@
       <span class="tail">
         {#if it.severity === 'important' && it.status !== 'held'}<span class="tag imp">important</span>{/if}
         {#if it.source}<span class="tag src" title="Shared by subtask {it.source.title}">↥ {it.source.title}</span>{/if}
+        {#if thread.length}<span class="tag talk" class:pend={thread.some((c) => shownStatus(c) === 'pending')} title="{thread.length} comment{thread.length === 1 ? '' : 's'}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10v7H7.5L4.5 13v-2.5H3z" /></svg>{thread.length}</span>{/if}
         {#if resp}
           <span class="tag resp" class:sent={!!resp.sent_at} title={resp.sent_at ? `Sent ${relTime(resp.sent_at)}` : 'Not sent yet'}>
             {CHOSEN_LABEL[resp.choice]}{resp.note ? ' ✎' : ''}{resp.sent_at ? ' · sent' : ''}
@@ -173,6 +207,7 @@
           <p class="meta">
             From subtask {#if subtaskGone(it)}<em>{it.source.title}</em> (deleted){:else}<button class="link" onclick={() => openItem(it)}>{it.source.title} ↗</button>{/if}. Answer it there.
           </p>
+          {#if !writing}<div class="actions"><button class="ghost talkbtn" onclick={() => startComment(it)} title="Discuss it with this task's agent">Comment <kbd>c</kbd></button></div>{/if}
         {:else if it.kind === 'follow_up'}
           <div class="actions">
             {#if it.status === 'open'}
@@ -182,14 +217,16 @@
             {:else}
               <button class="ghost" onclick={() => setFollowUpStatus(it, 'open')}>Reopen</button>
             {/if}
+            {#if !writing}<button class="ghost talkbtn" onclick={() => startComment(it)}>Comment <kbd>c</kbd></button>{/if}
           </div>
         {:else}
           <div class="actions" role="group" aria-label="Your response">
             {#each CHOICES[it.kind] as c}
               {@const on = isPending(it) && resp?.choice === c}
-              <button class="choice" class:on aria-pressed={on} onclick={() => choose(it, c)}>{CHOICE_LABEL[c]} <kbd>{c[0]}</kbd></button>
+              <button class="choice" class:on aria-pressed={on} onclick={() => choose(it, c)}>{CHOICE_LABEL[c]} <kbd>{CHOICE_KEY[c]}</kbd></button>
             {/each}
-            {#if it.kind === 'review' && noting !== it.id}<button class="ghost addnote" onclick={() => openNote(it)}>Add a note</button>{/if}
+            {#if it.kind === 'review' && noting !== it.id}<button class="ghost addnote" onclick={() => openNote(it)}>Add a note <kbd>e</kbd></button>{/if}
+            {#if !writing}<button class="ghost talkbtn" onclick={() => startComment(it)} title="Discuss it with the agent in a comment thread">Comment <kbd>c</kbd></button>{/if}
             {#if isPending(it)}<button class="ghost clear" onclick={() => respondReport(it, null)}>Clear <kbd>u</kbd></button>{/if}
           </div>
           {#if noting === it.id}
@@ -201,6 +238,12 @@
               </div>
             </div>
           {/if}
+        {/if}
+        {#if thread.length || writing}
+          <div class="thread" aria-label="Comments on this item">
+            {#each thread as c (c.id)}<CommentCard {c} view={{ snapshot: 'live', latest: true }} />{/each}
+            {#if writing}{#key writing}<CommentEditor label={writing.mode === 'reply' ? 'Reply' : 'Comment on this item'} flush />{/key}{/if}
+          </div>
         {/if}
         <p class="when">{it.kind === 'follow_up' ? 'Noted' : 'Recorded'} {relTime(it.created_at)}{it.updated_at !== it.created_at ? ` · updated ${relTime(it.updated_at)}` : ''}</p>
       </div>
@@ -259,7 +302,7 @@
         </section>
       {/if}
 
-      <p class="keys"><kbd>j</kbd><kbd>k</kbd> move · <kbd>↵</kbd> open · <kbd>a</kbd> accept · <kbd>f</kbd> fix · <kbd>d</kbd> leave / dismiss · <kbd>c</kbd> note · <kbd>t</kbd> task · <kbd>o</kbd> open ref</p>
+      <p class="keys">{#each keyHints(byId(selected), pending > 0 || pendingComments(task.id).length > 0) as h, i}{#if i} · {/if}{#each h.keys as k}<kbd>{k}</kbd>{/each} {h.label}{/each}</p>
     </div>
   {/if}
 </div>
@@ -309,6 +352,11 @@
   .tag.held { color: var(--warn); background: var(--warn-soft); }
   .tag.src { color: var(--merged); background: var(--merged-soft); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
   .tag.resp { color: var(--accent); background: var(--accent-soft); font-weight: 550; }
+  .tag.talk { display: inline-flex; align-items: center; gap: 3px; }
+  .tag.talk svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+  .tag.talk.pend { color: var(--warn); background: var(--warn-soft); }
+  .thread { margin-top: var(--sp-3); }
+  .talkbtn { color: var(--fg-dim); }
   .tag.resp.sent { color: var(--fg-faint); background: transparent; font-weight: 400; }
 
   /* Status marks: a quiet glyph per state, color only where it carries meaning. */

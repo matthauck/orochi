@@ -9,7 +9,7 @@ import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, redeemLoginCode, setToken, type Api, type BranchChoice } from './api';
 import type { DiffPin, DiffView, LineAnchor } from './diffmodel';
-import { composeMessage, displayRange, type ViewSnapshot } from './comments';
+import { composeMessage, displayRange, toggleReaction, type ViewSnapshot } from './comments';
 import { wantsArchived, applyCollapsed, collapseSubtasks, buildSections, TASK_SORTS, TASK_SORT_LABEL, type TaskSort, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
@@ -425,6 +425,8 @@ export interface CommentEditor {
   endKey?: string;
   commentId?: string;
   replyTo?: string;
+  /** A comment on this report item (docs/report.md): the Report tab renders the editor, not the diff. */
+  reportItem?: string;
   text: string;
 }
 export const diffSel = $state({
@@ -434,6 +436,9 @@ export const diffSel = $state({
   /** Comment id the diff view should scroll to and focus once it is rendered. */
   jumpTo: null as string | null,
 });
+/** What the Report tab should reveal once rendered: an item (selected, opened, scrolled to), and a comment
+ * on it to focus. Set by `jumpToComment` / `openReportItem`; the Report tab clears it. */
+export const reportJump = $state({ item: null as string | null, comment: null as string | null });
 
 // ---------- desktop notifications ----------
 // Daemon `notification` events become browser Notifications (macOS shows them natively) while the
@@ -2031,11 +2036,15 @@ export const commentsFor = (taskId: string): Comment[] => store.comments[taskId]
 /** Comments being created to be sent at once (keyed by `sendNowKey`): the server announces them as pending
  * (`comment_created`) before the create call returns and they are sent, so they are not "pending" here. */
 const sendingNow = $state<Record<string, number>>({});
-const sendNowKey = (taskId: string, a: CommentAnchor, body: string) => `${taskId}\0${a.path}\0${a.side}\0${a.start_line}\0${a.end_line}\0${body}`;
+const sendNowKey = (taskId: string, a: CommentAnchor | null, body: string, item?: string | null) =>
+  item ? `${taskId}\0r:${item}\0${body}` : `${taskId}\0${a?.path}\0${a?.side}\0${a?.start_line}\0${a?.end_line}\0${body}`;
 /** A comment's status as shown: one being sent right as it is created already reads as sent. */
 export const shownStatus = (c: Comment): Comment['status'] =>
-  c.status === 'pending' && sendingNow[sendNowKey(c.task_id, c.anchor, c.body)] ? 'sent' : c.status;
+  c.status === 'pending' && sendingNow[sendNowKey(c.task_id, c.anchor, c.body, c.report_item)] ? 'sent' : c.status;
+/** Pending comments of the task: on diff lines and on report items (they go out together). */
 export const pendingComments = (taskId: string): Comment[] => commentsFor(taskId).filter((c) => shownStatus(c) === 'pending');
+/** The comments on one report item, oldest first. */
+export const reportComments = (taskId: string, itemId: string): Comment[] => commentsFor(taskId).filter((c) => c.report_item === itemId);
 export const findComment = (id: string | null): Comment | undefined =>
   id && ui.taskId ? commentsFor(ui.taskId).find((c) => c.id === id) : undefined;
 
@@ -2068,11 +2077,13 @@ export async function saveEditor(opts: { batch?: boolean } = {}): Promise<boolea
     if (c) diffSel.editor = null;
     return !!c;
   }
-  if (!ed.anchor || !ed.quote) return false;
-  const key = opts.batch ? null : sendNowKey(taskId, ed.anchor, body);
+  const item = ed.reportItem;
+  if (!item && (!ed.anchor || !ed.quote)) return false;
+  const key = opts.batch ? null : sendNowKey(taskId, ed.anchor ?? null, body, item);
   if (key) sendingNow[key] = (sendingNow[key] ?? 0) + 1;
   try {
-    const c = await guard(api.createComment(taskId, { anchor: ed.anchor, quote: ed.quote, body, reply_to: ed.replyTo ?? null }));
+    const target = item ? { report_item: item } : { anchor: ed.anchor!, quote: ed.quote! };
+    const c = await guard(api.createComment(taskId, { ...target, body, reply_to: ed.replyTo ?? null }));
     if (!c) return false;
     diffSel.editor = null;
     diffSel.select = null;
@@ -2098,6 +2109,11 @@ export function editComment(c: Comment) {
 }
 
 export function replyToComment(c: Comment) {
+  if (c.report_item) {
+    diffSel.editor = { mode: 'reply', replyTo: c.id, reportItem: c.report_item, text: '' };
+    if (ui.tab !== 'report') jumpToComment(c);
+    return;
+  }
   const v = diffCtl.viewOf?.() ?? { snapshot: 'live', latest: true };
   const r = displayRange(c, v) ?? { start: c.anchor.start_line, end: c.anchor.end_line };
   diffSel.editor = {
@@ -2116,6 +2132,34 @@ export async function deleteComment(c: Comment) {
   if (r) {
     store.comments[c.task_id] = commentsFor(c.task_id).filter((x) => x.id !== c.id);
     toast('Comment deleted');
+  }
+}
+
+/** Start a comment thread on a report item (the Report tab shows the editor under it). */
+/** Open a report item (a `[r:<id>]` chip): the Report tab of its task, the item selected and open. */
+export function openReportItem(taskId: string, itemId: string) {
+  reportJump.item = itemId;
+  reportJump.comment = null;
+  if (ui.taskId === taskId) setTab('report');
+  else navigate({ kind: 'task', id: taskId, tab: 'report' });
+  ui.focus = 'pane';
+}
+
+export function commentOnReportItem(it: ReportItem) {
+  diffSel.editor = { mode: 'new', reportItem: it.id, text: '' };
+}
+
+/** Add or remove the user's `emoji` reaction on a comment (optimistic; rolled back if the daemon refuses). */
+export async function toggleCommentReaction(c: Comment, emoji: string) {
+  const before = c.reactions ?? [];
+  const next = toggleReaction(before, emoji);
+  putComment({ ...c, reactions: next });
+  try {
+    putComment(await api.updateComment(c.task_id, c.id, { reactions: next }));
+  } catch (e) {
+    const cur = commentsFor(c.task_id).find((x) => x.id === c.id);
+    if (cur) putComment({ ...cur, reactions: before });
+    toast(errMsg(e), 'error');
   }
 }
 
@@ -2166,8 +2210,16 @@ export function revealComment(c: Comment) {
   diffCtl.unviewFile?.(c.anchor.path);
 }
 
-/** Scroll to a comment in the diff, switching the diff view to its snapshot when needed. */
+/** Scroll to a comment in the diff, switching the diff view to its snapshot when needed; a comment on a
+ * report item opens the Report tab at its item instead. */
 export function jumpToComment(c: Comment) {
+  if (c.report_item) {
+    reportJump.item = c.report_item;
+    reportJump.comment = c.id;
+    setTab('report');
+    ui.focus = 'pane';
+    return;
+  }
   setTab('diff');
   ui.focus = 'pane';
   const d = ui.diff;
@@ -2189,11 +2241,12 @@ export function startNewTask(repoId: string | null = null) {
 
 // ---------- task report (docs/report.md) ----------
 /** Handlers the Report tab registers while mounted; the `report.*` commands drive it. */
+export type ReportAct = 'accept' | 'fix' | 'decline' | 'change' | 'comment' | 'task' | 'open' | 'undo';
 export const reportCtl: {
   move?: (dir: 1 | -1) => void;
   toggle?: () => void;
-  /** Answer / act on the selected item: `accept`, `fix`, `decline` (dismiss for a follow-up), `change`, `task`, `open`, `undo`. */
-  act?: (what: 'accept' | 'fix' | 'decline' | 'change' | 'task' | 'open' | 'undo') => void;
+  /** Answer / act on the selected item: `accept`, `fix`, `decline` (dismiss for a follow-up), `change`, `comment`, `task`, `open`, `undo`. */
+  act?: (what: ReportAct) => void;
 } = {};
 export const reportFor = (taskId: string): ReportItem[] => store.report[taskId] ?? [];
 

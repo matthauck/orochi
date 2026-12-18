@@ -44,6 +44,8 @@ export function createMockReport(
   const CHOICES: Record<ReportItem['kind'], ReportChoice[]> = { review: ['accept', 'fix', 'decline'], decision: ['accept', 'change'], follow_up: [] };
 
   return {
+    /** The item, for comments on it (throws 404 like the daemon). */
+    itemOf: (tid: string, iid: string): ReportItem => find(tid, iid),
     async listReport(tid: string): Promise<ReportItem[]> {
       return list(tid).map((x) => ({ ...x }));
     },

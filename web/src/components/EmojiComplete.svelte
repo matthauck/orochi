@@ -75,7 +75,9 @@
       focused = true;
       syncCaret();
     };
-    const onBlur = () => (focused = false);
+    // Deferred: removing a focused textarea fires blur while Svelte tears the component down, and a state
+    // write there throws state_unsafe_mutation.
+    const onBlur = () => queueMicrotask(() => { if (document.activeElement !== n) focused = false; });
     n.addEventListener('keydown', onKey);
     n.addEventListener('keyup', onKeyUp);
     n.addEventListener('input', syncCaret);
