@@ -59,23 +59,47 @@ jobs:
         with:
           category: /language:${{ matrix.language }}
 
+  # Always runs, so every PR reports a `/language:swift` analysis. The ruleset's code scanning
+  # rule needs each CodeQL configuration on main to also be on the PR: when one is missing, the
+  # CodeQL check ends neutral ("1 configuration not found") and the PR never merges, auto-merge
+  # included. Code scanning keys a configuration by workflow, job id and category, so the stand-in
+  # must come from this job. On PRs that don't touch the iOS app it uploads an empty CodeQL result
+  # on a cheap Linux runner instead of building on macOS; main still runs the real analysis.
   analyze-swift:
     name: Analyze (swift)
     needs: changes
-    if: needs.changes.outputs.swift == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ needs.changes.outputs.swift == 'true' && 'macos-latest' || 'ubuntu-latest' }}
     permissions:
       contents: read
       security-events: write
     steps:
       - uses: actions/checkout@v7
-      - uses: github/codeql-action/init@v4
+      - if: needs.changes.outputs.swift == 'true'
+        uses: github/codeql-action/init@v4
         with:
           languages: swift
           build-mode: manual
       # The iOS app embeds the built web UI; the Swift sources and OrochiKit are what CodeQL needs.
       - name: Build OrochiKit
+        if: needs.changes.outputs.swift == 'true'
         run: swift build --package-path apps/ios/OrochiKit
-      - uses: github/codeql-action/analyze@v4
+      - if: needs.changes.outputs.swift == 'true'
+        uses: github/codeql-action/analyze@v4
         with:
+          category: /language:swift
+      - name: Write empty Swift result (no apps/ios changes)
+        if: needs.changes.outputs.swift != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/swift-sarif"
+          cat > "$RUNNER_TEMP/swift-sarif/swift.sarif" <<'SARIF'
+          {
+            "version": "2.1.0",
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "runs": [{ "tool": { "driver": { "name": "CodeQL" } }, "results": [] }]
+          }
+          SARIF
+      - if: needs.changes.outputs.swift != 'true'
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/swift-sarif/swift.sarif
           category: /language:swift
