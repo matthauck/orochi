@@ -847,7 +847,7 @@ export interface Comment {
 
 // ---------- Task report (docs/report.md) ----------
 export type ReportKind = 'review' | 'decision' | 'follow_up';
-export type ReportStatus = 'fixed' | 'declined' | 'held' | 'settled' | 'superseded' | 'open' | 'done' | 'dismissed';
+export type ReportStatus = 'fixed' | 'declined' | 'proposed' | 'assumed' | 'settled' | 'superseded' | 'open' | 'done' | 'dismissed';
 export type ReportChoice = 'accept' | 'fix' | 'decline' | 'change';
 
 export interface ReportResponse {

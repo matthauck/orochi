@@ -24,9 +24,9 @@ export function createMockReport(
     T3: seed('T3', [
       { kind: 'decision', status: 'superseded', title: 'Merge env overrides inside the TOML parser', superseded_by: 'RI-T3-2', detail: 'Turned out to couple parsing to the process environment.' },
       { kind: 'decision', status: 'settled', title: 'Apply env overrides after parsing, in one pass', detail: 'Keeps the parser pure and makes precedence easy to test: file < env < flags.', refs: ['src/config/loader.rs:40-72'] },
-      { kind: 'decision', status: 'held', title: 'Unknown config keys warn instead of failing', detail: 'Old configs keep loading. The alternative is a hard error, which catches typos sooner.' },
+      { kind: 'decision', status: 'assumed', title: 'Unknown config keys warn instead of failing', detail: 'Old configs keep loading. The alternative is a hard error, which catches typos sooner.' },
       { kind: 'review', status: 'fixed', severity: 'important', title: 'Path expansion ignored a leading ~ on Windows', refs: ['src/config/loader.rs:88'] },
-      { kind: 'review', status: 'held', title: 'Rename Loader::merge to Loader::layer?', detail: 'A reviewer finds "merge" vague. I kept it to match the docs; renaming touches 14 call sites.' },
+      { kind: 'review', status: 'proposed', title: 'Rename Loader::merge to Loader::layer?', detail: 'A reviewer finds "merge" vague. I kept it for now; renaming touches 14 call sites.' },
       { kind: 'review', status: 'fixed', title: 'Fixed 4 nits: naming, doc typos, an unused import' },
       { kind: 'review', status: 'declined', title: 'Cache the parsed config across reloads', detail: 'Out of scope: reloads are rare and the parse takes under a millisecond.' },
       { kind: 'review', status: 'fixed', title: 'Missing test for an empty config file', refs: ['src/config.rs:120'] },

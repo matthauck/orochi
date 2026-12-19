@@ -13,7 +13,7 @@
   import DiffView from './DiffView.svelte';
   import TerminalView from './TerminalView.svelte';
   import ReportView from './ReportView.svelte';
-  import { heldCount, pendingCount as reportPendingCount } from '../lib/report';
+  import { awaitingCount, pendingCount as reportPendingCount } from '../lib/report';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
   import RelatedBranches from './RelatedBranches.svelte';
@@ -36,7 +36,7 @@
   const pendingOnItems = $derived(pending.length - pendingCount);
   const linkedPr = $derived(task ? prForTask(task.id) : null);
   const report = $derived(task ? reportFor(task.id) : []);
-  const reportHeld = $derived(heldCount(report));
+  const reportAwaiting = $derived(awaitingCount(report));
   const reportPending = $derived(reportPendingCount(report) + pendingOnItems);
   // Copy the branch name; the icon turns into a check for a moment.
   let copiedBranch = $state<string | null>(null);
@@ -263,7 +263,7 @@
     <div class="tabs" role="tablist">
       {#each tabs as [id, label, key]}
         <button role="tab" aria-selected={ui.tab === id} class="ghost" class:active={ui.tab === id} onclick={() => setTab(id)}>
-          {label}{#if id === 'diff' && pendingCount > 0} <span class="badge" title="{pendingCount} pending comment{pendingCount === 1 ? '' : 's'}">{pendingCount}</span>{/if}{#if id === 'report' && reportPending > 0} <span class="badge send" title="{reportPending} response{reportPending === 1 ? '' : 's'} or comment{reportPending === 1 ? '' : 's'} not sent yet">{reportPending}</span>{:else if id === 'report' && reportHeld > 0} <span class="badge held" title="{reportHeld} item{reportHeld === 1 ? '' : 's'} want your view">{reportHeld}</span>{/if} <kbd>{key}</kbd>
+          {label}{#if id === 'diff' && pendingCount > 0} <span class="badge" title="{pendingCount} pending comment{pendingCount === 1 ? '' : 's'}">{pendingCount}</span>{/if}{#if id === 'report' && reportPending > 0} <span class="badge send" title="{reportPending} response{reportPending === 1 ? '' : 's'} or comment{reportPending === 1 ? '' : 's'} not sent yet">{reportPending}</span>{:else if id === 'report' && reportAwaiting > 0} <span class="badge awaits" title="{reportAwaiting} item{reportAwaiting === 1 ? '' : 's'} want your view">{reportAwaiting}</span>{/if} <kbd>{key}</kbd>
         </button>
       {/each}
     </div>

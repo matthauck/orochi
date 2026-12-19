@@ -35,8 +35,8 @@ impl ReportKind {
     pub fn statuses(self) -> &'static [ReportStatus] {
         use ReportStatus::*;
         match self {
-            Self::Review => &[Fixed, Declined, Held],
-            Self::Decision => &[Settled, Held, Superseded],
+            Self::Review => &[Fixed, Declined, Proposed, Assumed],
+            Self::Decision => &[Settled, Proposed, Assumed, Superseded],
             Self::FollowUp => &[Open, Done, Dismissed],
         }
     }
@@ -60,8 +60,11 @@ pub enum ReportStatus {
     Fixed,
     /// review: the finding was declined (out of scope, wrong, not worth it).
     Declined,
-    /// review / decision: the agent went ahead with its best guess and wants the user's view.
-    Held,
+    /// review / decision: not done. The agent leaves it alone and acts only on the user's answer.
+    Proposed,
+    /// review / decision: done on the agent's best guess; the user should check it. (Was `held`
+    /// before migration 0037.)
+    Assumed,
     /// decision: standing.
     Settled,
     /// decision: replaced by a later one (`superseded_by`).
@@ -79,7 +82,8 @@ impl ReportStatus {
         match self {
             Self::Fixed => "fixed",
             Self::Declined => "declined",
-            Self::Held => "held",
+            Self::Proposed => "proposed",
+            Self::Assumed => "assumed",
             Self::Settled => "settled",
             Self::Superseded => "superseded",
             Self::Open => "open",
@@ -181,6 +185,9 @@ pub fn compose_responses(items: &[ReportItem]) -> String {
             continue;
         };
         let what = match (it.kind, r.choice) {
+            (_, ReportChoice::Accept) if it.status == ReportStatus::Proposed => {
+                "accept: go ahead as proposed".to_string()
+            }
             (_, ReportChoice::Accept) => "accept".to_string(),
             (ReportKind::Review, ReportChoice::Fix) => "fix it".to_string(),
             (ReportKind::Review, ReportChoice::Decline) => "leave it (decline)".to_string(),
@@ -229,13 +236,19 @@ mod tests {
 
     #[test]
     fn every_kind_takes_its_own_statuses_only() {
-        assert!(ReportKind::Review.statuses().contains(&ReportStatus::Held));
+        for k in [ReportKind::Review, ReportKind::Decision] {
+            assert!(k.statuses().contains(&ReportStatus::Proposed));
+            assert!(k.statuses().contains(&ReportStatus::Assumed));
+        }
         assert!(!ReportKind::Review
             .statuses()
             .contains(&ReportStatus::Settled));
         assert!(!ReportKind::FollowUp
             .statuses()
-            .contains(&ReportStatus::Held));
+            .contains(&ReportStatus::Proposed));
+        assert!(!ReportKind::FollowUp
+            .statuses()
+            .contains(&ReportStatus::Assumed));
         assert!(ReportKind::FollowUp.choices().is_empty());
     }
 
@@ -248,7 +261,7 @@ mod tests {
             at: crate::now(),
             sent_at: None,
         });
-        let mut b = item(ReportKind::Decision, ReportStatus::Held, "Use a table");
+        let mut b = item(ReportKind::Decision, ReportStatus::Assumed, "Use a table");
         b.id = ReportItemId("I2".into());
         b.response = Some(ReportResponse {
             choice: ReportChoice::Accept,
@@ -256,7 +269,14 @@ mod tests {
             at: crate::now(),
             sent_at: None,
         });
-        let m = compose_responses(&[a, b]);
+        let mut c = item(
+            ReportKind::Review,
+            ReportStatus::Proposed,
+            "Split the module",
+        );
+        c.id = ReportItemId("I3".into());
+        c.response = b.response.clone();
+        let m = compose_responses(&[a, b, c]);
         assert!(m.starts_with("[report: responses from the user]\n"), "{m}");
         assert!(
             m.contains(
@@ -265,8 +285,24 @@ mod tests {
             "{m}"
         );
         assert!(
-            m.contains("- decision [r:I2] \"Use a table\" (held): accept\n"),
+            m.contains("- decision [r:I2] \"Use a table\" (assumed): accept\n"),
             "{m}"
         );
+        assert!(
+            m.contains(
+                "- review [r:I3] \"Split the module\" (proposed): accept: go ahead as proposed\n"
+            ),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn statuses_round_trip_as_snake_case() {
+        for s in [ReportStatus::Proposed, ReportStatus::Assumed] {
+            let v = serde_json::to_value(s).unwrap();
+            assert_eq!(v, serde_json::Value::String(s.as_str().into()));
+            assert_eq!(serde_json::from_value::<ReportStatus>(v).unwrap(), s);
+        }
+        assert!(serde_json::from_str::<ReportStatus>("\"held\"").is_err());
     }
 }

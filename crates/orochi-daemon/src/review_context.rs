@@ -108,7 +108,7 @@ fn ruling_line(it: &ReportItem) -> Option<String> {
             "chose to leave it as is"
         }
         (ReportKind::Review, ReportChoice::Fix, _) => "asked for it to be fixed",
-        // Accepting a fix (or a held finding) adds nothing the diff does not show.
+        // Accepting a fix (or a proposed finding) adds nothing the diff does not show.
         _ => return None,
     };
     let noun = if it.kind == ReportKind::Decision {
@@ -335,7 +335,7 @@ mod tests {
                 answered(
                     item(
                         ReportKind::Decision,
-                        ReportStatus::Held,
+                        ReportStatus::Assumed,
                         "Print one object per line",
                     ),
                     ReportChoice::Change,
@@ -344,7 +344,7 @@ mod tests {
                 answered(
                     item(
                         ReportKind::Review,
-                        ReportStatus::Held,
+                        ReportStatus::Proposed,
                         "No --json for `task show`",
                     ),
                     ReportChoice::Decline,
@@ -360,7 +360,7 @@ mod tests {
                     None,
                 ),
                 answered(
-                    item(ReportKind::Review, ReportStatus::Held, "Unicode widths"),
+                    item(ReportKind::Review, ReportStatus::Proposed, "Unicode widths"),
                     ReportChoice::Fix,
                     None,
                 ),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHOICE_KEY, awaitsYou, composeResponses, heldCount, keyHints, navOrder, parseRef, pendingCount, refLabel, sections } from './report';
+import { CHOICE_KEY, awaitsYou, composeResponses, awaitingCount, keyHints, proposedCount, choiceLabel, navOrder, parseRef, pendingCount, refLabel, sections } from './report';
 import { DEFAULT_BINDINGS } from './keymap';
 import { REGISTRY } from './commands';
 import type { ReportItem } from './types';
@@ -14,14 +14,14 @@ describe('report sections', () => {
   it('puts what awaits the user first and folds away what is done', () => {
     const a = item({ title: 'minor fixed' });
     const b = item({ title: 'important', severity: 'important' });
-    const c = item({ title: 'held', status: 'held' });
+    const c = item({ title: 'proposed', status: 'proposed' });
     const d = item({ kind: 'decision', status: 'settled', title: 'old' });
     const e = item({ kind: 'decision', status: 'superseded', title: 'gone' });
-    const f = item({ kind: 'decision', status: 'held', title: 'your call' });
+    const f = item({ kind: 'decision', status: 'assumed', title: 'your call' });
     const g = item({ kind: 'follow_up', status: 'open' });
     const h = item({ kind: 'follow_up', status: 'dismissed' });
     const s = sections([a, b, c, d, e, f, g, h]);
-    expect(s.review.map((i) => i.title)).toEqual(['held', 'important', 'minor fixed']);
+    expect(s.review.map((i) => i.title)).toEqual(['proposed', 'important', 'minor fixed']);
     expect(s.decisions.map((i) => i.title)).toEqual(['your call', 'old']);
     expect(s.superseded).toEqual([e]);
     expect(s.followUps).toEqual([g]);
@@ -30,13 +30,16 @@ describe('report sections', () => {
     expect(navOrder(s, { superseded: true, closed: true })).toHaveLength(8);
   });
 
-  it('counts held items until answered, and pending answers until sent', () => {
-    const held = item({ status: 'held' });
-    const answered = item({ status: 'held', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
+  it('counts proposed and assumed items until answered, and pending answers until sent', () => {
+    const held = item({ status: 'proposed' });
+    const answered = item({ status: 'assumed', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
     const sent = item({ response: { choice: 'fix', note: null, at: '1', sent_at: '2' } });
-    const linked = item({ status: 'held', source: { task_id: 'S', item_id: 'X', title: 'sub' } });
+    const linked = item({ status: 'proposed', source: { task_id: 'S', item_id: 'X', title: 'sub' } });
     const all = [held, answered, sent, linked];
-    expect(heldCount(all)).toBe(1);
+    expect(awaitingCount(all)).toBe(1);
+    expect(proposedCount(all)).toBe(1);
+    expect(awaitingCount([item({ status: 'assumed' }), held])).toBe(2);
+    expect(proposedCount([item({ status: 'assumed' }), held])).toBe(1);
     expect(pendingCount(all)).toBe(1);
     expect(awaitsYou(linked)).toBe(false);
   });
@@ -54,10 +57,14 @@ describe('refs', () => {
 describe('composeResponses', () => {
   it('matches the daemon format', () => {
     const it1 = item({ id: 'I1', title: 'Rename foo', response: { choice: 'decline', note: ' keep the old name ', at: '1', sent_at: null } });
-    const it2 = item({ id: 'I2', kind: 'decision', status: 'held', title: 'Use a table', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
+    const it2 = item({ id: 'I2', kind: 'decision', status: 'assumed', title: 'Use a table', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
     const m = composeResponses([it1, it2]);
     expect(m).toContain('- review [r:I1] "Rename foo" (fixed): leave it (decline). keep the old name');
-    expect(m).toContain('- decision [r:I2] "Use a table" (held): accept\n');
+    expect(m).toContain('- decision [r:I2] "Use a table" (assumed): accept\n');
+    const it3 = item({ id: 'I3', status: 'proposed', title: 'Split it', response: { choice: 'accept', note: null, at: '1', sent_at: null } });
+    expect(composeResponses([it3])).toContain('"Split it" (proposed): accept: go ahead as proposed\n');
+    expect(choiceLabel(it3, 'accept')).toBe('Go ahead');
+    expect(choiceLabel(it2, 'accept')).toBe('Accept');
   });
 });
 
@@ -70,9 +77,9 @@ describe('report key hints', () => {
 
   it('only lists keys that are bound on the Report tab', () => {
     const all = [
-      item({ kind: 'review', status: 'held', refs: ['a.rs:1'] }),
+      item({ kind: 'review', status: 'proposed', refs: ['a.rs:1'] }),
       item({ kind: 'review', status: 'fixed', response: { choice: 'fix', note: null, at: '0', sent_at: null } }),
-      item({ kind: 'decision', status: 'held' }),
+      item({ kind: 'decision', status: 'proposed' }),
       item({ kind: 'follow_up', status: 'open' }),
       item({ kind: 'follow_up', status: 'dismissed' }),
       item({ kind: 'decision', status: 'settled', source: { task_id: 'K', item_id: 'X', title: 'kid' } }),
@@ -88,11 +95,11 @@ describe('report key hints', () => {
   });
 
   it('shows each kind the keys it takes: c comments on every item', () => {
-    expect(keysOf(item({ kind: 'review', status: 'held' }))).toEqual(['j', 'k', '↵', 'a', 'f', 'd', 'e', 'c']);
-    expect(keysOf(item({ kind: 'decision', status: 'held', refs: ['x.rs'] }))).toEqual(['j', 'k', '↵', 'a', 'e', 'c', 'o']);
+    expect(keysOf(item({ kind: 'review', status: 'proposed' }))).toEqual(['j', 'k', '↵', 'a', 'f', 'd', 'e', 'c']);
+    expect(keysOf(item({ kind: 'decision', status: 'proposed', refs: ['x.rs'] }))).toEqual(['j', 'k', '↵', 'a', 'e', 'c', 'o']);
     expect(keysOf(item({ kind: 'follow_up', status: 'open' }))).toEqual(['j', 'k', '↵', 't', 'd', 'c']);
     expect(keysOf(item({ kind: 'follow_up', status: 'done' }))).toEqual(['j', 'k', '↵', 'c']);
-    expect(keysOf(item({ kind: 'decision', status: 'held', source: { task_id: 'K', item_id: 'X', title: 'kid' } }))).toEqual(['j', 'k', '↵', 'o', 'c']);
+    expect(keysOf(item({ kind: 'decision', status: 'proposed', source: { task_id: 'K', item_id: 'X', title: 'kid' } }))).toEqual(['j', 'k', '↵', 'o', 'c']);
     expect(keysOf(item({ kind: 'review', response: { choice: 'accept', note: null, at: '0', sent_at: null } }))).toContain('u');
     expect(keysOf(undefined, true)).toEqual(['j', 'k', '↵', 'ctrl ↵']);
   });

@@ -3,7 +3,7 @@
   // and sent back to it in one message.
   import { tick } from 'svelte';
   import { commentOnReportItem, diffSel, pendingComments, openReportRef, openTask, reportComments, reportCtl, reportFor, reportJump, respondReport, sendReport, setFollowUpStatus, shownStatus, startTaskFromFollowUp, store, toast, ui, type ReportAct } from '../lib/app.svelte';
-  import { CHOICES, CHOICE_KEY, CHOICE_LABEL, CHOSEN_LABEL, STATUS_LABEL, awaitsYou, heldCount, isPending, keyHints, navOrder, parseRef, pendingCount, refLabel, sections } from '../lib/report';
+  import { CHOICES, ASK_LABEL, CHOICE_KEY, STATUS_LABEL, asksUser, awaitingCount, awaitsYou, choiceLabel, isPending, keyHints, navOrder, parseRef, pendingCount, proposedCount, refLabel, sections } from '../lib/report';
   import CommentCard from './CommentCard.svelte';
   import CommentEditor from './CommentEditor.svelte';
   import { relTime } from '../lib/format';
@@ -13,7 +13,8 @@
 
   const items = $derived(reportFor(task.id));
   const sec = $derived(sections(items));
-  const held = $derived(heldCount(items));
+  const awaiting = $derived(awaitingCount(items));
+  const proposed = $derived(proposedCount(items));
   const pending = $derived(pendingCount(items));
   let showSuperseded = $state(false);
   let showClosed = $state(false);
@@ -180,15 +181,15 @@
       {@render mark(it)}
       <span class="title">{it.title}</span>
       <span class="tail">
-        {#if it.severity === 'important' && it.status !== 'held'}<span class="tag imp">important</span>{/if}
+        {#if it.severity === 'important' && !asksUser(it)}<span class="tag imp">important</span>{/if}
         {#if it.source}<span class="tag src" title="Shared by subtask {it.source.title}">↥ {it.source.title}</span>{/if}
         {#if thread.length}<span class="tag talk" class:pend={thread.some((c) => shownStatus(c) === 'pending')} title="{thread.length} comment{thread.length === 1 ? '' : 's'}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10v7H7.5L4.5 13v-2.5H3z" /></svg>{thread.length}</span>{/if}
         {#if resp}
           <span class="tag resp" class:sent={!!resp.sent_at} title={resp.sent_at ? `Sent ${relTime(resp.sent_at)}` : 'Not sent yet'}>
-            {CHOSEN_LABEL[resp.choice]}{resp.note ? ' ✎' : ''}{resp.sent_at ? ' · sent' : ''}
+            {choiceLabel(it, resp.choice, true)}{resp.note ? ' ✎' : ''}{resp.sent_at ? ' · sent' : ''}
           </span>
-        {:else if it.status === 'held'}
-          <span class="tag held">{it.source ? 'held' : STATUS_LABEL.held}</span>
+        {:else if asksUser(it)}
+          <span class="tag {it.status}">{it.source ? STATUS_LABEL[it.status].toLowerCase() : ASK_LABEL[it.status]}</span>
         {/if}
       </span>
     </button>
@@ -223,7 +224,7 @@
           <div class="actions" role="group" aria-label="Your response">
             {#each CHOICES[it.kind] as c}
               {@const on = isPending(it) && resp?.choice === c}
-              <button class="choice" class:on aria-pressed={on} onclick={() => choose(it, c)}>{CHOICE_LABEL[c]} <kbd>{CHOICE_KEY[c]}</kbd></button>
+              <button class="choice" class:on aria-pressed={on} onclick={() => choose(it, c)}>{choiceLabel(it, c)} <kbd>{CHOICE_KEY[c]}</kbd></button>
             {/each}
             {#if it.kind === 'review' && noting !== it.id}<button class="ghost addnote" onclick={() => openNote(it)}>Add a note <kbd>e</kbd></button>{/if}
             {#if !writing}<button class="ghost talkbtn" onclick={() => startComment(it)} title="Discuss it with the agent in a comment thread">Comment <kbd>c</kbd></button>{/if}
@@ -260,7 +261,7 @@
   {:else}
     <div class="col">
       <header class="digest">
-        {#if held}<span class="lead">{held} {held === 1 ? 'item wants' : 'items want'} your view</span>{:else}<span class="lead calm">Nothing waits on you</span>{/if}
+        {#if awaiting}<span class="lead">{#if proposed}{proposed} waiting on your answer{/if}{#if proposed && awaiting > proposed} · {/if}{#if awaiting > proposed}{awaiting - proposed} to check{/if}</span>{:else}<span class="lead calm">Nothing waits on you</span>{/if}
         <span class="facts">
           {#if sec.decisions.length}<button class="fact" onclick={() => sec.decisions[0] && select(sec.decisions[0].id)}>{sec.decisions.length} decision{sec.decisions.length === 1 ? '' : 's'}</button>{/if}
           {#if sec.review.length}<button class="fact" onclick={() => sec.review[0] && select(sec.review[0].id)}>{sec.review.length} review{reviewTally.fixed ? ` · ${reviewTally.fixed} fixed` : ''}{reviewTally.declined ? ` · ${reviewTally.declined} declined` : ''}</button>{/if}
@@ -349,7 +350,8 @@
 
   .tag { font-size: var(--fs-xs); line-height: 18px; padding: 0 7px; border-radius: var(--r-pill); white-space: nowrap; color: var(--fg-dim); background: var(--ctl); }
   .tag.imp { color: var(--err); background: var(--err-soft); }
-  .tag.held { color: var(--warn); background: var(--warn-soft); }
+  .tag.proposed { color: var(--warn); background: var(--warn-soft); }
+  .tag.assumed { color: var(--accent); background: var(--accent-soft); }
   .tag.src { color: var(--merged); background: var(--merged-soft); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
   .tag.resp { color: var(--accent); background: var(--accent-soft); font-weight: 550; }
   .tag.talk { display: inline-flex; align-items: center; gap: 3px; }
@@ -364,7 +366,10 @@
   .mark svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .mark.fixed, .mark.done { border-color: transparent; background: var(--ok-soft); color: var(--ok); }
   .mark.declined, .mark.dismissed { border-color: transparent; background: var(--ctl); color: var(--fg-faint); }
-  .mark.held { border-color: var(--warn); border-style: dashed; }
+  /* Proposed: a dashed empty ring (not done). Assumed: done, with a dot asking for a look. */
+  .mark.proposed { border-color: var(--warn); border-style: dashed; }
+  .mark.assumed { border-color: var(--accent); }
+  .mark.assumed::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   .mark.decision { border-radius: 4px; transform: rotate(45deg) scale(0.78); }
   .mark.decision svg { transform: rotate(-45deg); }
   .mark.decision.settled { border-color: var(--accent); background: var(--accent); }
