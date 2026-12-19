@@ -10529,7 +10529,7 @@ async fn report_item_comments_thread_and_reactions() {
     };
     let (st, v) = internal(
         "/internal/report",
-        json!({"items": [{"kind": "decision", "status": "held", "title": "Keep a \"table\""}]}),
+        json!({"items": [{"kind": "decision", "status": "assumed", "title": "Keep a \"table\""}]}),
     )
     .await;
     assert_eq!(st, 200, "{v}");

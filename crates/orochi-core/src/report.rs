@@ -269,7 +269,11 @@ mod tests {
             at: crate::now(),
             sent_at: None,
         });
-        let mut c = item(ReportKind::Review, ReportStatus::Proposed, "Split the module");
+        let mut c = item(
+            ReportKind::Review,
+            ReportStatus::Proposed,
+            "Split the module",
+        );
         c.id = ReportItemId("I3".into());
         c.response = b.response.clone();
         let m = compose_responses(&[a, b, c]);

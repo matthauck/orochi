@@ -12,11 +12,13 @@ Three kinds, each with its own statuses:
 
 | Kind | What it is | Statuses |
 |---|---|---|
-| `review` | One review finding and what was done about it | `fixed`, `declined`, `held` |
-| `decision` | A standing decision or design choice of the effort: the big items | `settled`, `held`, `superseded` |
+| `review` | One review finding and what was done about it | `fixed`, `declined`, `proposed`, `assumed` |
+| `decision` | A design choice of the effort that the user might disagree with | `settled`, `proposed`, `assumed`, `superseded` |
 | `follow_up` | Work found along the way that is out of scope | `open`, `done`, `dismissed` |
 
-**Held** means "I want your view": the agent goes ahead with its best guess and the item waits for the user without blocking anything. A question that truly blocks the work is not a report item; it is `AskUserQuestion`, as before.
+**Proposed** means "not done, your call": the agent leaves that piece alone, keeps working on everything else, and acts on it only after the user answers (accepting a proposal says "go ahead"). **Assumed** means "done on my best guess, please check": the work is in, and the user can overturn it. A question that truly blocks all work is not a report item; it is `AskUserQuestion`, as before. (Older reports used `held` for what is now `assumed`; the store migrated them.)
+
+Agents record each review finding with its outcome after any review pass, and any design choice the user might disagree with, not only the big ones.
 
 Each item has a `title` (one line, at most 120 characters), an optional `detail` (at most 400 characters), and for `review` an optional `severity` (`important` or `minor`). `refs` (at most 5) point at code: `path`, `path:line` or `path:start-end`. A decision can **supersede** an earlier one: the old one becomes `superseded` and links to the new one. Nothing is ever deleted: the report only grows, and items change status.
 
@@ -24,7 +26,7 @@ The caps are deliberate. A report is read at a glance; the tool's description te
 
 ## One report per task, linked up to the parent
 
-Every task has its own report. A review inside a subtask usually matters only there, so nothing goes up on its own. A subtask **shares** an item with its parent (`share_with_parent`) when it matters beyond the subtask: a decision that affects the effort, a follow-up outside its scope, a held item the parent or the user should rule on.
+Every task has its own report. A review inside a subtask usually matters only there, so nothing goes up on its own. A subtask **shares** an item with its parent (`share_with_parent`) when it matters beyond the subtask: a decision that affects the effort, a follow-up outside its scope, a proposed or assumed item the parent or the user should rule on.
 
 A shared item appears in the parent's report as a **linked row**: a read-only copy that names the subtask it came from and stays in step with the original (when the subtask fixes or supersedes it, the parent's row changes too). The user answers a linked row in the subtask, which owns the work; the row links there. The parent's agent is told about new shared items by an orochi notice, delivered like the subtask-stopped hint: steered into its turn while it works, starting a turn when it is waiting (on its subtasks, say), and otherwise kept for its next message, so an idle parent spends no turn on it.
 
@@ -60,7 +62,7 @@ On the Report tab (pane focused; a click anywhere in the pane focuses it): `j` /
 
 ## Attention
 
-Report items never make a task "need" the user: held items show as a count on the Report tab (and pending responses as a second count), the way pending comments show on the Diff tab. Anything that needs the user right away still goes through `AskUserQuestion` or a permission prompt.
+Report items never make a task "need" the user: proposed and assumed items show as a count on the Report tab (and pending responses as a second count), the way pending comments show on the Diff tab. Anything that needs the user right away still goes through `AskUserQuestion` or a permission prompt.
 
 ## Agent tool
 
@@ -69,7 +71,7 @@ Report items never make a task "need" the user: held items show as a count on th
 ```json
 { "items": [
   { "kind": "review", "status": "fixed", "title": "Unchecked unwrap in the poller", "severity": "important", "refs": ["crates/orochi-forge/src/poller.rs:88"] },
-  { "kind": "decision", "status": "held", "title": "Store report items in their own table, not the transcript", "detail": "Items carry user responses and link across tasks.", "share_with_parent": true },
+  { "kind": "decision", "status": "assumed", "title": "Store report items in their own table, not the transcript", "detail": "Items carry user responses and link across tasks.", "share_with_parent": true },
   { "id": "01J…", "status": "declined", "detail": "Out of scope: the old API has no callers." }
 ] }
 ```
@@ -90,7 +92,7 @@ A response is one answer. To discuss an item instead, the user comments on it (t
 {
   "id": "01J…", "task_id": "01J…",
   "kind": "review" | "decision" | "follow_up",
-  "status": "fixed" | "declined" | "held" | "settled" | "superseded" | "open" | "done" | "dismissed",
+  "status": "fixed" | "declined" | "proposed" | "assumed" | "settled" | "superseded" | "open" | "done" | "dismissed",
   "title": "…", "detail": "…" | null,
   "severity": "important" | "minor" | null,       // review only
   "refs": ["path:12"],

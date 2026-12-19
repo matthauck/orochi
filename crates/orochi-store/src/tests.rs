@@ -2125,10 +2125,12 @@ async fn migration_0037_turns_held_report_items_into_assumed() {
     // `held` no longer parses.
     assert!(s.list_report(&t.id).await.is_err());
     // Already applied on open (to no rows): run it again over the legacy rows.
-    sqlx::raw_sql(include_str!("../migrations/0037_report_held_to_assumed.sql"))
-        .execute(&s.pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/0037_report_held_to_assumed.sql"
+    ))
+    .execute(&s.pool)
+    .await
+    .unwrap();
     let got: Vec<_> = s
         .list_report(&t.id)
         .await
@@ -2150,7 +2152,10 @@ async fn migration_0037_turns_held_report_items_into_assumed() {
 async fn report_items_keep_proposed_and_assumed() {
     let (s, repo) = setup().await;
     let t = mk_task(&s, &repo, "one").await;
-    for (n, status) in [ReportStatus::Proposed, ReportStatus::Assumed].into_iter().enumerate() {
+    for (n, status) in [ReportStatus::Proposed, ReportStatus::Assumed]
+        .into_iter()
+        .enumerate()
+    {
         let at = now() + chrono::Duration::seconds(n as i64);
         s.insert_report_item(&ReportItem {
             id: ReportItemId::new(),
