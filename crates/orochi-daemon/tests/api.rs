@@ -10284,13 +10284,13 @@ async fn task_report_records_shares_answers_and_flows_down() {
         }
     };
 
-    // The subtask records a fixed finding, a held decision it shares, and a follow-up.
+    // The subtask records a fixed finding, a proposed decision it shares, and a follow-up.
     let (st, v) = report(
         &kid_session,
         json!({"items": [
             {"kind": "review", "status": "fixed", "title": "Unchecked unwrap in the poller",
              "severity": "important", "refs": ["src/poller.rs:88"]},
-            {"kind": "decision", "status": "held", "title": "Keep items in their own table",
+            {"kind": "decision", "status": "proposed", "title": "Keep items in their own table",
              "detail": "They carry responses.", "share_with_parent": true},
             {"kind": "follow-up", "status": "open", "title": "Drop the old endpoint"}
         ]}),
@@ -10312,16 +10312,26 @@ async fn task_report_records_shares_answers_and_flows_down() {
         json!({"items": [{"kind": "review", "status": "fixed", "title": "ok"},
                          {"kind": "review", "status": "fixed", "title": "x".repeat(121)}]}),
         json!({"items": [{"kind": "review", "status": "settled", "title": "wrong status"}]}),
-        json!({"items": [{"kind": "question", "status": "held", "title": "no such kind"}]}),
-        json!({"items": [{"kind": "decision", "status": "held", "title": "t", "severity": "minor"}]}),
+        json!({"items": [{"kind": "question", "status": "assumed", "title": "no such kind"}]}),
+        json!({"items": [{"kind": "decision", "status": "assumed", "title": "t", "severity": "minor"}]}),
+        json!({"items": [{"kind": "follow_up", "status": "proposed", "title": "not a follow-up's"}]}),
         json!({"items": [{"id": "nope", "status": "fixed"}]}),
         json!({"items": [{"id": review, "kind": "decision"}]}),
     ] {
         let (st, v) = report(&kid_session, bad).await;
         assert_eq!(st, 400, "{v}");
     }
+    // The old `held` status is refused with a pointer to its replacements.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [{"kind": "review", "status": "held", "title": "old status"}]}),
+    )
+    .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("`held` is gone"), "{v}");
     let kid_items = list(&kid).await;
     assert_eq!(kid_items.len(), 3);
+    assert_eq!(kid_items[1]["status"], "proposed");
     assert_eq!(kid_items[0]["severity"], "important");
     assert_eq!(kid_items[0]["refs"], json!(["src/poller.rs:88"]));
     assert_eq!(kid_items[2]["kind"], "follow_up");
@@ -10365,7 +10375,7 @@ async fn task_report_records_shares_answers_and_flows_down() {
     assert_eq!(list(&top).await[0]["status"], "settled");
     let (st, v) = report(
         &top_session,
-        json!({"items": [{"id": linked, "status": "held"}]}),
+        json!({"items": [{"id": linked, "status": "assumed"}]}),
     )
     .await;
     assert_eq!(st, 400, "{v}");

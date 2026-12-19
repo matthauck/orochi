@@ -2094,6 +2094,93 @@ async fn migration_0031_drops_remembered_allow_rules() {
 }
 
 #[tokio::test]
+async fn migration_0037_turns_held_report_items_into_assumed() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    // Rows as an older daemon wrote them: two `held` items (one a linked row) and a fixed one.
+    for (id, kind, status, source) in [
+        ("I1", "decision", "held", None),
+        ("I2", "review", "held", Some("S1")),
+        ("I3", "review", "fixed", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO report_items (id, task_id, kind, status, title, source_task_id,
+             source_item_id, source_title, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(t.id.as_str())
+        .bind(kind)
+        .bind(status)
+        .bind(format!("item {id}"))
+        .bind(source.map(|_| "TS"))
+        .bind(source)
+        .bind(source.map(|_| "sub"))
+        .bind(format!("2026-01-01T00:00:0{}Z", &id[1..]))
+        .bind("2026-01-01T00:00:00Z")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    }
+    // `held` no longer parses.
+    assert!(s.list_report(&t.id).await.is_err());
+    // Already applied on open (to no rows): run it again over the legacy rows.
+    sqlx::raw_sql(include_str!("../migrations/0037_report_held_to_assumed.sql"))
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let got: Vec<_> = s
+        .list_report(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| (i.id.0, i.status))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("I1".to_string(), ReportStatus::Assumed),
+            ("I2".to_string(), ReportStatus::Assumed),
+            ("I3".to_string(), ReportStatus::Fixed),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn report_items_keep_proposed_and_assumed() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    for (n, status) in [ReportStatus::Proposed, ReportStatus::Assumed].into_iter().enumerate() {
+        let at = now() + chrono::Duration::seconds(n as i64);
+        s.insert_report_item(&ReportItem {
+            id: ReportItemId::new(),
+            task_id: t.id.clone(),
+            kind: ReportKind::Decision,
+            status,
+            title: status.as_str().into(),
+            detail: None,
+            severity: None,
+            refs: vec![],
+            superseded_by: None,
+            source: None,
+            response: None,
+            created_at: at,
+            updated_at: at,
+        })
+        .await
+        .unwrap();
+    }
+    let got: Vec<_> = s
+        .list_report(&t.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.status)
+        .collect();
+    assert_eq!(got, [ReportStatus::Proposed, ReportStatus::Assumed]);
+}
+
+#[tokio::test]
 async fn parent_hints_survive_a_reopen_and_go_with_the_task() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orochi.db");

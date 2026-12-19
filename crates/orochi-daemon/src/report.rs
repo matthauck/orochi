@@ -246,8 +246,14 @@ impl AppState {
                 let st = parse_status(s)
                     .filter(|st| it.kind.statuses().contains(st))
                     .ok_or_else(|| {
+                        let hint = if s.trim() == "held" {
+                            " (`held` is gone: `proposed` if not done and waiting for the user, \
+                             `assumed` if done on your best guess)"
+                        } else {
+                            ""
+                        };
                         bad(format!(
-                            "status {s:?} is not one of a {}'s: {}",
+                            "status {s:?} is not one of a {}'s: {}{hint}",
                             it.kind.as_str(),
                             statuses_of(it.kind)
                         ))
