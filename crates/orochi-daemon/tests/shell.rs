@@ -36,6 +36,15 @@ struct Env {
 }
 
 async fn setup(f: impl FnOnce(&mut Config)) -> Env {
+    // Hermetic: a test run from inside an orochi session (or a make/cargo build) inherits its
+    // jobserver and Bazel wiring, which commands here would pick up. Cleared once, before
+    // any command is spawned (std serialises this against spawning).
+    static CLEAN_ENV: std::sync::Once = std::sync::Once::new();
+    CLEAN_ENV.call_once(|| {
+        for k in ["OROCHI_BAZELRC", "MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS"] {
+            std::env::remove_var(k);
+        }
+    });
     let tmp = tempfile::tempdir().unwrap();
     let remote = tmp.path().join("origin").join("proj");
     std::fs::create_dir_all(&remote).unwrap();
@@ -799,52 +808,73 @@ async fn bazel_pool_starts_the_real_nativelink() {
     e.state.shutdown_all().await;
 }
 
-/// Takes every jobserver token it can get for a second, prints how many, and exits without
-/// giving them back (a killed build).
+/// Takes every jobserver token it can get, prints how many, and exits without giving them
+/// back (a killed build). It waits for the first token, then stops once none has come for
+/// half a second: no fixed window for a slow start or a late grant to miss.
 const TAKE_TOKENS: &str = r#"python3 -I -c '
 import os, re, time
 flags = os.environ["MAKEFLAGS"]
 assert os.environ["CARGO_MAKEFLAGS"] == flags and " -j" not in " " + flags, flags
 fd = os.open(re.search(r"fifo:(\S+)", flags).group(1), os.O_RDONLY | os.O_NONBLOCK)
-got, end = 0, time.time() + 1
-while time.time() < end:
+got, start = 0, time.time()
+last = start
+while time.time() - start < 20 and not (got and time.time() - last > 0.5):
     try:
-        got += len(os.read(fd, 64))
+        n = len(os.read(fd, 64))
+        got += n
+        last = time.time()
     except BlockingIOError:
         time.sleep(0.01)
 print("tokens", got)
 '"#;
+
+/// Tokens in the pipe now, counted without opening it as a client would (this process is the
+/// daemon, which the broker's check for other holders skips).
+fn pipe_free(fifo: &Path) -> i32 {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(fifo)
+        .unwrap();
+    let mut n: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one c_int through the pointer.
+    assert_eq!(
+        unsafe { libc::ioctl(f.as_raw_fd(), libc::FIONREAD, &mut n) },
+        0
+    );
+    n
+}
 
 #[tokio::test]
 async fn jobserver_shares_tokens_and_writes_off_those_of_dead_builds() {
     let e = setup(|c| c.jobserver.tokens = 4).await;
     let repo = e.repo().await;
     let (tid, _) = e.task(&repo).await;
+    let fifo = e._tmp.path().join(format!("data/jobserver/{tid}.fifo"));
     let take = || async {
         let r = e.run(&tid, TAKE_TOKENS).await;
         let done = e
-            .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(20))
+            .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(40))
             .await;
         done["output"].as_str().unwrap().to_string()
     };
     // 4 jobs: the build's own job, the pipe's reserve and a budget of 2.
     assert_eq!(take().await, "tokens 3\n");
     // That build exited holding all 3. Once nobody has the pipe open they are written off
-    // (as are those of any attempt here that came too early).
+    // and the pipe fills again. Watch the pipe rather than take from it, which would keep
+    // it open and put off the broker's check for a dead holder.
     let start = Instant::now();
-    loop {
-        let out = take().await;
-        if out == "tokens 3\n" {
-            break;
-        }
+    while pipe_free(&fifo) == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "never written off: {out}"
+            start.elapsed() < Duration::from_secs(40),
+            "never written off"
         );
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(take().await, "tokens 3\n");
 
-    let fifo = e._tmp.path().join(format!("data/jobserver/{tid}.fifo"));
     assert!(fifo.exists());
     // A repo can opt out.
     append_repo_toml(&e, &repo, "\n[jobserver]\nenabled = false\n").await;

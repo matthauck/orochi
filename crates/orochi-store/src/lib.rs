@@ -98,6 +98,10 @@ pub struct Store {
         >,
     >,
     limit_resume_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// An in-memory database lives only while a connection to it is open: this one is never
+    /// used, so a pool connection that sqlx drops (a cancelled query) and reopens finds the
+    /// same tables instead of a fresh empty database.
+    _anchor: Option<std::sync::Arc<std::sync::Mutex<sqlx::SqliteConnection>>>,
     capability_resolver: std::sync::Arc<std::sync::RwLock<Option<CapabilityResolver>>>,
 }
 
@@ -294,9 +298,19 @@ impl Store {
         self.settings_cfg.read().ok().and_then(|g| g.clone())
     }
 
-    /// Private in-memory database (single connection) for tests.
+    /// Private in-memory database (single pool connection) for tests. A named shared-cache
+    /// database kept alive by an idle anchor connection, so it survives the pool replacing its
+    /// connection (sqlx closes one whose query was cancelled).
     pub async fn open_in_memory() -> Result<Self> {
-        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        use sqlx::Connection;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let url = format!(
+            "sqlite:file:orochi-mem-{}-{n}?mode=memory&cache=shared",
+            std::process::id()
+        );
+        let opts = SqliteConnectOptions::from_str(&url)?.foreign_keys(true);
+        let anchor = sqlx::SqliteConnection::connect_with(&opts).await?;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
@@ -304,7 +318,9 @@ impl Store {
             .max_lifetime(None)
             .connect_with(opts)
             .await?;
-        Self::from_pool(pool).await
+        let mut store = Self::from_pool(pool).await?;
+        store._anchor = Some(std::sync::Arc::new(std::sync::Mutex::new(anchor)));
+        Ok(store)
     }
 
     async fn from_pool(pool: SqlitePool) -> Result<Self> {
@@ -318,6 +334,7 @@ impl Store {
             waiting_on: Default::default(),
             limit_resume: Default::default(),
             limit_resume_gen: Default::default(),
+            _anchor: None,
         })
     }
 }
