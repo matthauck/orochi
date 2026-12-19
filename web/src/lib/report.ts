@@ -13,6 +13,38 @@ export const STATUS_LABEL: Record<ReportStatus, string> = {
 export const CHOICES: Record<ReportKind, ReportChoice[]> = { review: ['accept', 'fix', 'decline'], decision: ['accept', 'change'], follow_up: [] };
 
 export const CHOICE_LABEL: Record<ReportChoice, string> = { accept: 'Accept', fix: 'Fix it', decline: 'Leave it', change: 'Change…' };
+/** The Report tab key for each response (keymap.ts `report.*`); `change` is `e`, since `c` comments. */
+export const CHOICE_KEY: Record<ReportChoice, string> = { accept: 'a', fix: 'f', decline: 'd', change: 'e' };
+
+export interface KeyHint {
+  keys: string[];
+  label: string;
+}
+
+/**
+ * The key hints under the report: only keys that do something on the selected item (`it`), so none is
+ * advertised that the item ignores. `sendable`: something waits to be sent (ctrl-enter).
+ */
+export function keyHints(it: ReportItem | undefined, sendable: boolean): KeyHint[] {
+  const h: KeyHint[] = [{ keys: ['j', 'k'], label: 'move' }, { keys: ['↵'], label: 'open' }];
+  if (it) {
+    if (it.source) {
+      h.push({ keys: ['o'], label: 'open subtask' });
+    } else if (it.kind === 'follow_up') {
+      if (it.status === 'open') h.push({ keys: ['t'], label: 'task' }, { keys: ['d'], label: 'dismiss' });
+      else if (it.status === 'dismissed') h.push({ keys: ['d'], label: 'reopen' });
+    } else {
+      for (const c of CHOICES[it.kind]) h.push({ keys: [CHOICE_KEY[c]], label: c === 'change' ? 'change' : c === 'decline' ? 'leave' : c });
+      if (it.kind === 'review') h.push({ keys: ['e'], label: 'note' });
+      if (isPending(it)) h.push({ keys: ['u'], label: 'clear' });
+    }
+    h.push({ keys: ['c'], label: 'comment' });
+    if (!it.source && it.refs.length) h.push({ keys: ['o'], label: 'open ref' });
+  }
+  if (sendable) h.push({ keys: ['ctrl ↵'], label: 'send' });
+  return h;
+}
+
 /** How a chosen response reads on the row. */
 export const CHOSEN_LABEL: Record<ReportChoice, string> = { accept: 'Accepted', fix: 'Fix it', decline: 'Leave it', change: 'Change' };
 
@@ -78,7 +110,7 @@ export function composeResponses(items: readonly ReportItem[]): string {
     if (!r) continue;
     const what =
       r.choice === 'accept' ? 'accept' : r.choice === 'fix' ? 'fix it' : r.choice === 'decline' ? 'leave it (decline)' : 'change it';
-    out += `\n- ${it.kind.replace('_', '-')} ${JSON.stringify(it.title)} (${it.status}, id ${it.id}): ${what}`;
+    out += `\n- ${it.kind.replace('_', '-')} [r:${it.id}] ${JSON.stringify(it.title)} (${it.status}): ${what}`;
     const note = r.note?.trim();
     if (note) out += `. ${note}`;
   }

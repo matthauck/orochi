@@ -329,7 +329,7 @@ export interface Api {
   updateComment(
     taskId: string,
     commentId: string,
-    patch: { body?: string; status?: CommentStatus },
+    patch: { body?: string; status?: CommentStatus; reactions?: string[] },
   ): Promise<Comment>;
   deleteComment(taskId: string, commentId: string): Promise<void>;
   sendComments(

@@ -4,7 +4,9 @@
   } from '../lib/app.svelte';
   import { hasMoved, rangeLabel, type ViewSnapshot } from '../lib/comments';
   import type { Comment } from '../lib/types';
+  import { emojiParts } from '../lib/emoji';
   import CommentEditor from './CommentEditor.svelte';
+  import ReactionBar from './ReactionBar.svelte';
 
   let { c, view, showQuote = false, onToggle }: { c: Comment; view: ViewSnapshot; showQuote?: boolean; onToggle?: () => void } = $props();
   /** Clicking the card's header row (not its buttons) folds a resolved thread back to its one-line stub. */
@@ -21,7 +23,9 @@
   const editing = $derived(diffSel.editor?.mode === 'edit' && diffSel.editor.commentId === c.id);
   const moved = $derived(hasMoved(c));
   const status = $derived(shownStatus(c));
-  const label = $derived(`${c.anchor.path}:${rangeLabel(c.anchor)}${c.anchor.side === 'old' ? ' (old)' : ''}`);
+  /** On a report item the card sits under the item, so it needs no location. */
+  const onItem = $derived(!!c.report_item);
+  const label = $derived(onItem ? `report item “${c.quote[0] ?? ''}”` : `${c.anchor.path}:${rangeLabel(c.anchor)}${c.anchor.side === 'old' ? ' (old)' : ''}`);
   const here = $derived(
     c.anchor.side === 'new' && view.latest && c.current_start_line !== null
       ? rangeLabel({ start_line: c.current_start_line, end_line: c.current_end_line ?? c.current_start_line })
@@ -39,6 +43,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="card {status}"
+  class:item={onItem}
   class:agent={c.author === 'agent'}
   class:warn={c.lines_changed_since_sent}
   class:gone={c.outdated && !c.lines_changed_since_sent}
@@ -54,7 +59,7 @@
   <div class="meta" class:fold={!!onToggle} onclick={onMetaClick} title={onToggle ? 'Click to collapse' : undefined}>
     {#if c.author === 'agent'}<span class="who" title="Written by the agent with the comment_reply tool">Claude</span>{/if}
     <span class="pill {status}">{status}</span>
-    <span class="mono rng">{label}</span>
+    {#if !onItem}<span class="mono rng">{label}</span>{/if}
     {#if c.reply_to && c.author !== 'agent'}<span class="tag">reply</span>{/if}
     {#if moved && here}<span class="tag" title="Re-anchored by quote search">moved to L{here}</span>{/if}
     {#if c.lines_changed_since_sent}<span class="tag warn" title="The quoted lines differ in the latest snapshot">lines changed</span>{/if}
@@ -76,12 +81,15 @@
     <CommentEditor {label} flush />
   {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="body" onclick={openFromBody} title={status === 'pending' ? 'Click to edit' : 'Click to reply'}>{c.body}</div>
+    <div class="body" onclick={openFromBody} title={status === 'pending' ? 'Click to edit' : 'Click to reply'}>{#each emojiParts(c.body) as p}{#if 'img' in p}<img class="emoji-img" src={p.img} alt={`:${p.name}:`} title={`:${p.name}:`} />{:else}{p.text}{/if}{/each}</div>
   {/if}
+  <ReactionBar {c} />
 </div>
 
 <style>
   .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; text-align: left; }
+  .card.item { margin: 4px 0 6px; }
+  .card.item.agent { margin-left: 20px; }
   .card.agent { margin-left: 76px; background: color-mix(in srgb, var(--accent) 7%, var(--bg-elev)); }
   .who { font-weight: 650; color: var(--accent); }
   .card.pending { border-left-color: var(--warn); }

@@ -24,6 +24,7 @@ import type {
   AgentState,
   AttachmentRef,
   Comment,
+  CommentAnchor,
   Decision,
   DiffFile,
   DiffResponse,
@@ -245,7 +246,9 @@ export function createMockApi(): Api {
   function simulateEdits(tid: string, n: number) {
     const live = versions[tid]?.live;
     if (!live) return;
-    const sent = (comments[tid] ?? []).filter((c) => c.status === 'sent' && c.sent_in_turn === n && c.anchor.side === 'new' && c.author === 'user');
+    const onItems = (comments[tid] ?? []).filter((c) => c.report_item && c.status === 'sent' && c.sent_in_turn === n && c.author === 'user');
+    for (const c of onItems) agentReportReply(tid, c);
+    const sent = (comments[tid] ?? []).filter((c) => !c.report_item && c.status === 'sent' && c.sent_in_turn === n && c.anchor.side === 'new' && c.author === 'user');
     sent.forEach((c, i) => {
       agentReply(tid, c, i % 4);
       const f = live[c.anchor.path];
@@ -272,7 +275,7 @@ export function createMockApi(): Api {
     ][mode];
     const reply: Comment = {
       ...c, quote: [...c.quote], id: id('C'), body, status: 'sent', reply_to: c.id, author: 'agent',
-      created_at: now(), sent_at: now(), lines_changed_since_sent: false,
+      created_at: now(), sent_at: now(), lines_changed_since_sent: false, reactions: [],
     };
     const tu = id('toolu_');
     push(tid, { type: 'tool_use', tool_use_id: tu, name: 'mcp__orochi__comment_reply', input: { comment_id: c.id, body, resolve } });
@@ -285,9 +288,21 @@ export function createMockApi(): Api {
     }
   }
 
+  /** Demo behaviour: the agent answers a comment on a report item in its thread. */
+  function agentReportReply(tid: string, c: Comment) {
+    const body = 'Good question :thinking: I picked it for the reason in the detail; say the word and I will change it.';
+    const reply: Comment = { ...c, quote: [...c.quote], id: id('C'), body, status: 'sent', reply_to: c.id, author: 'agent', created_at: now(), sent_at: now(), reactions: [] };
+    const tu = id('toolu_');
+    push(tid, { type: 'tool_use', tool_use_id: tu, name: 'mcp__orochi__comment_reply', input: { comment_id: c.id, body, resolve: false } });
+    push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: JSON.stringify({ comment_id: reply.id, resolved: false }) });
+    (comments[tid] ??= []).push(reply);
+    emit({ type: 'comment_created', comment: { ...reply } });
+  }
+
   function reevaluate(tid: string, n: number) {
     const files = versions[tid]?.[String(n)] ?? versions[tid]?.live ?? {};
     for (const c of comments[tid] ?? []) {
+      if (c.report_item) continue;
       const next = evaluateComment(c, files[c.anchor.path], n);
       const changed = (Object.keys(next) as Array<keyof typeof next>).some((k) => next[k] !== c[k]);
       if (changed) {
@@ -1416,16 +1431,27 @@ export function createMockApi(): Api {
     },
     async createComment(tid, req) {
       get(tid);
-      const a = req.anchor;
       if (!req.body.trim()) throw new ApiError(400, 'bad_request', 'comment body is empty');
-      if (a.start_line < 1 || a.end_line < a.start_line || req.quote.length !== a.end_line - a.start_line + 1)
-        throw new ApiError(400, 'bad_request', 'quote does not match the line range');
-      if (req.reply_to && !(comments[tid] ?? []).some((c) => c.id === req.reply_to))
-        throw new ApiError(404, 'not_found', `comment ${req.reply_to} not found`);
+      const parent = req.reply_to ? (comments[tid] ?? []).find((c) => c.id === req.reply_to) : undefined;
+      if (req.reply_to && !parent) throw new ApiError(404, 'not_found', `comment ${req.reply_to} not found`);
+      let a: CommentAnchor, quote: string[], report_item: string | null = null;
+      if (req.report_item !== undefined) {
+        const it = reportApi.itemOf(tid, req.report_item);
+        if (parent && parent.report_item !== it.id) throw new ApiError(400, 'bad_request', 'reply_to is a comment on something else');
+        a = { snapshot: 'live', turn: null, path: '', start_line: 1, end_line: 1, side: 'new' };
+        quote = parent ? [...parent.quote] : [it.title];
+        report_item = it.id;
+      } else {
+        a = req.anchor;
+        quote = req.quote;
+        if (a.start_line < 1 || a.end_line < a.start_line || quote.length !== a.end_line - a.start_line + 1)
+          throw new ApiError(400, 'bad_request', 'quote does not match the line range');
+        if (parent?.report_item) throw new ApiError(400, 'bad_request', 'a reply to a comment on a report item is on that item');
+      }
       const c: Comment = {
-        id: id('C'), task_id: tid, anchor: { ...a }, quote: [...req.quote], body: req.body.trim(), status: 'pending',
+        id: id('C'), task_id: tid, anchor: { ...a }, quote: [...quote], body: req.body.trim(), status: 'pending',
         reply_to: req.reply_to ?? null, author: 'user', created_at: now(), sent_at: null, sent_in_turn: null, outdated: false,
-        lines_changed_since_sent: false, current_start_line: a.start_line, current_end_line: a.end_line,
+        lines_changed_since_sent: false, current_start_line: a.start_line, current_end_line: a.end_line, report_item, reactions: [],
       };
       (comments[tid] ??= []).push(c);
       emit({ type: 'comment_created', comment: { ...c } });
@@ -1439,6 +1465,11 @@ export function createMockApi(): Api {
         if (c.status !== 'pending') throw new ApiError(409, 'conflict', 'only pending comments can be edited');
         if (!patch.body.trim()) throw new ApiError(400, 'bad_request', 'comment body is empty');
         c.body = patch.body.trim();
+      }
+      if (patch.reactions) {
+        const rs = patch.reactions.map((r) => r.trim());
+        if (rs.some((r) => !r || /\s/.test(r) || r.length > 64) || rs.length > 20) throw new ApiError(400, 'bad_request', 'not a reaction');
+        c.reactions = [...new Set(rs)];
       }
       if (patch.status === 'resolved') c.status = 'resolved';
       else if (patch.status === 'sent') {

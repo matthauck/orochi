@@ -173,7 +173,7 @@ impl ReportItem {
 }
 
 /// The message that sends the user's pending responses to the agent: one line per item, naming
-/// its id so the agent can update it. `items` are those with a pending response.
+/// it as `[r:<id>]` so the agent can update it. `items` are those with a pending response.
 pub fn compose_responses(items: &[ReportItem]) -> String {
     let mut out = String::from("[report: responses from the user]\n");
     for it in items {
@@ -188,11 +188,11 @@ pub fn compose_responses(items: &[ReportItem]) -> String {
             (_, c) => c.as_str().to_string(),
         };
         out.push_str(&format!(
-            "\n- {} {:?} ({}, id {}): {what}",
+            "\n- {} [r:{}] {:?} ({}): {what}",
             it.kind.as_str().replace('_', "-"),
+            it.id,
             it.title,
-            it.status.as_str(),
-            it.id
+            it.status.as_str()
         ));
         if let Some(note) = r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             out.push_str(&format!(". {note}"));
@@ -260,12 +260,12 @@ mod tests {
         assert!(m.starts_with("[report: responses from the user]\n"), "{m}");
         assert!(
             m.contains(
-                "- review \"Rename foo\" (fixed, id I1): leave it (decline). keep the old name"
+                "- review [r:I1] \"Rename foo\" (fixed): leave it (decline). keep the old name"
             ),
             "{m}"
         );
         assert!(
-            m.contains("- decision \"Use a table\" (held, id I2): accept\n"),
+            m.contains("- decision [r:I2] \"Use a table\" (held): accept\n"),
             "{m}"
         );
     }

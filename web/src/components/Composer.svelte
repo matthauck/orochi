@@ -14,6 +14,7 @@
   import SlashComplete from './SlashComplete.svelte';
   import EmojiComplete from './EmojiComplete.svelte';
   import CommentChip from './CommentChip.svelte';
+  import ReportChip from './ReportChip.svelte';
   import type { AttachmentRef, TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
@@ -373,7 +374,7 @@
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
           {#if q.deliver_at}<span class="qwhen" title="Sent when the usage window resets (later if a limit still holds then)">at {clockTime(q.deliver_at)}</span>{/if}
-          <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{attachmentCountLabel(q.attachments)}]</span>{/if}</span>
+          <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else if 'item' in part}<ReportChip taskId={task.id} id={part.item} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{attachmentCountLabel(q.attachments)}]</span>{/if}</span>
           {#if q.deliver_at}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send now" aria-label="Send scheduled message now">send now</button>
           {:else if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send to the agent now" aria-label="Steer queued message now">steer now</button>{/if}
           <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>

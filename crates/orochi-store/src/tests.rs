@@ -692,6 +692,8 @@ fn mk_comment(task: &Task, line: u32, created: Timestamp) -> Comment {
         lines_changed_since_sent: false,
         current_start_line: Some(line),
         current_end_line: Some(line + 1),
+        report_item: None,
+        reactions: vec![],
     }
 }
 

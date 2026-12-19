@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   COMMENT_HEADER, commentChipLabel, commentsByLine, composeMessage, displayEnd, evaluateComment, isCommentReplyTool,
-  reanchor, sortForSend, stepTargets, splitCommentRefs,
+  lineComments, QUICK_REACTIONS, reanchor, sortForSend, stepTargets, splitCommentRefs, toggleReaction,
 } from './comments';
 import type { Comment } from './types';
 
@@ -149,5 +149,44 @@ describe('stepTargets ([ c / ] c)', () => {
   });
   it('drops comments not placeable in a non-latest view', () => {
     expect(stepTargets(cs, { snapshot: 'abc', latest: false }, [], true)).toEqual([]);
+  });
+});
+
+describe('comments on report items', () => {
+  const onItem = (over: Partial<Comment> = {}): Comment => ({
+    ...mk({ path: '', s: 1, ...over }), quote: ['Use a "table"'], report_item: 'I9', ...over,
+  });
+
+  it('names the item by its [r:] handle and title, first in the message (mirrors orochi-core)', () => {
+    const c = onItem({ id: 'C2', body: 'Why not a view?' });
+    const r = onItem({ id: 'C3', reply_to: 'C2', body: 'ok', created_at: '2026-01-02T00:00:00Z' });
+    const d = mk({ id: 'C1', path: 'a.rs', s: 4 });
+    expect(composeMessage([d, r, c])).toBe(
+      'Review comments on your changes (3):\n\n' +
+        '[c:C2] report item [r:I9] "Use a \\"table\\""\nWhy not a view?\n\n' +
+        '[c:C3] report item [r:I9] "Use a \\"table\\"" (reply to [c:C2])\nok\n\n' +
+        '[c:C1] a.rs:4 @ working tree\nb',
+    );
+  });
+
+  it('splits [r:<id>] references out of text next to [c:<id>] ones', () => {
+    expect(splitCommentRefs('see [r:01J] and [c:02K]; [x:1] stays')).toEqual([
+      { text: 'see ' }, { item: '01J' }, { text: ' and ' }, { ref: '02K' }, { text: '; [x:1] stays' },
+    ]);
+  });
+
+  it('chips name the item; diff views and comment stepping leave them out', () => {
+    expect(commentChipLabel(onItem())).toBe('report: Use a "table"');
+    expect(commentChipLabel(onItem({ quote: ['x'.repeat(60)] }))).toBe(`report: ${'x'.repeat(39)}…`);
+    const line = mk({ id: 'L' });
+    expect(lineComments([onItem(), line])).toEqual([line]);
+    expect(stepTargets([onItem({ id: 'R' }), line], { snapshot: 'live', latest: true }, ['a.rs'], true).map((c) => c.id)).toEqual(['L']);
+  });
+
+  it('toggles a reaction on and off, keeping order', () => {
+    expect(toggleReaction(undefined, '👍')).toEqual(['👍']);
+    expect(toggleReaction(['👍', '🎉'], '🚀')).toEqual(['👍', '🎉', '🚀']);
+    expect(toggleReaction(['👍', '🎉'], '👍')).toEqual(['🎉']);
+    expect(QUICK_REACTIONS).toContain('👍');
   });
 });

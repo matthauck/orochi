@@ -127,6 +127,14 @@ fn check_refs(refs: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// A report in a few lines, for the agent (an empty `report` call).
+/// An item id as the agent gives it: bare, or as the `[r:<id>]` handle messages use.
+fn item_ref(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix("[r:")
+        .and_then(|x| x.strip_suffix(']'))
+        .map_or(s, str::trim)
+}
+
 fn compact(items: &[ReportItem]) -> String {
     if items.is_empty() {
         return "Your report is empty.".into();
@@ -179,7 +187,7 @@ impl AppState {
         let mut supersede: Vec<(usize, ReportItemId)> = Vec::new(); // (index in planned, old)
         for (n, input) in inputs.into_iter().enumerate() {
             let bad = |m: String| ApiError::BadRequest(format!("item {}: {m}", n + 1));
-            let mut it = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut it = match input.id.as_deref().map(item_ref).filter(|s| !s.is_empty()) {
                 Some(id) => {
                     let id = ReportItemId(id.to_string());
                     let it = match planned.iter().find(|(p, _, _)| p.id == id) {
@@ -270,7 +278,7 @@ impl AppState {
             if let Some(refs) = &input.refs {
                 it.refs = check_refs(refs).map_err(bad)?;
             }
-            if let Some(old) = input.supersedes.as_deref().map(str::trim) {
+            if let Some(old) = input.supersedes.as_deref().map(item_ref) {
                 if it.kind != ReportKind::Decision {
                     return Err(bad("only a decision supersedes another".into()));
                 }

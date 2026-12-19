@@ -2,19 +2,30 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use orochi_core::comment::{compose_message, evaluate_comment, Comment};
+use orochi_core::comment::{
+    compose_message, evaluate_comment, normalize_reactions, report_anchor, Comment,
+};
 use orochi_core::{
-    now, CommentAnchor, CommentAuthor, CommentId, CommentSide, CommentStatus, Event, SessionId,
-    TaskId, TranscriptEntry,
+    now, CommentAnchor, CommentAuthor, CommentId, CommentSide, CommentStatus, Event, ReportItemId,
+    SessionId, TaskId, TranscriptEntry,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+/// What a new comment is on: diff lines, or a report item (docs/report.md).
+#[derive(Debug, Clone)]
+pub enum CommentTarget {
+    Lines {
+        anchor: CommentAnchor,
+        quote: Vec<String>,
+    },
+    ReportItem(ReportItemId),
+}
+
 #[derive(Debug, Clone)]
 pub struct NewComment {
-    pub anchor: CommentAnchor,
-    pub quote: Vec<String>,
+    pub target: CommentTarget,
     pub body: String,
     pub reply_to: Option<CommentId>,
 }
@@ -23,6 +34,8 @@ pub struct NewComment {
 pub struct CommentPatch {
     pub body: Option<String>,
     pub status: Option<CommentStatus>,
+    /// Replaces the comment's reactions (any status).
+    pub reactions: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -36,32 +49,56 @@ pub struct SendOutcome {
 impl AppState {
     pub async fn create_comment(&self, task_id: &TaskId, req: NewComment) -> ApiResult<Comment> {
         self.store.get_task(task_id).await?;
-        let a = &req.anchor;
         if req.body.trim().is_empty() {
             return Err(ApiError::BadRequest("body must not be blank".into()));
         }
-        if a.start_line < 1 {
-            return Err(ApiError::BadRequest("start_line must be >= 1".into()));
-        }
-        if a.end_line < a.start_line {
-            return Err(ApiError::BadRequest(
-                "end_line must be >= start_line".into(),
-            ));
-        }
-        if req.quote.len() != (a.end_line - a.start_line + 1) as usize {
-            return Err(ApiError::BadRequest(
-                "quote length must equal end_line - start_line + 1".into(),
-            ));
-        }
-        if let Some(r) = &req.reply_to {
-            self.store.get_comment(task_id, r).await?;
-        }
-        let computed = Comment::initial_computed(a);
+        let parent = match &req.reply_to {
+            Some(r) => Some(self.store.get_comment(task_id, r).await?),
+            None => None,
+        };
+        let (anchor, quote, report_item) = match req.target {
+            CommentTarget::Lines { anchor: a, quote } => {
+                if a.start_line < 1 {
+                    return Err(ApiError::BadRequest("start_line must be >= 1".into()));
+                }
+                if a.end_line < a.start_line {
+                    return Err(ApiError::BadRequest(
+                        "end_line must be >= start_line".into(),
+                    ));
+                }
+                if quote.len() != (a.end_line - a.start_line + 1) as usize {
+                    return Err(ApiError::BadRequest(
+                        "quote length must equal end_line - start_line + 1".into(),
+                    ));
+                }
+                if parent.as_ref().is_some_and(|p| p.report_item.is_some()) {
+                    return Err(ApiError::BadRequest(
+                        "a reply to a comment on a report item is on that item: give report_item, not anchor"
+                            .into(),
+                    ));
+                }
+                (a, quote, None)
+            }
+            CommentTarget::ReportItem(item_id) => {
+                let item = self.store.get_report_item(task_id, &item_id).await?;
+                match &parent {
+                    Some(p) if p.report_item.as_ref() != Some(&item_id) => {
+                        return Err(ApiError::BadRequest(
+                            "reply_to is a comment on something else".into(),
+                        ));
+                    }
+                    // A reply keeps the thread's quote (the title when it started).
+                    Some(p) => (report_anchor(), p.quote.clone(), Some(item_id)),
+                    None => (report_anchor(), vec![item.title], Some(item_id)),
+                }
+            }
+        };
+        let computed = Comment::initial_computed(&anchor);
         let mut c = Comment {
             id: CommentId::new(),
             task_id: task_id.clone(),
-            anchor: req.anchor,
-            quote: req.quote,
+            anchor,
+            quote,
             body: req.body,
             status: CommentStatus::Pending,
             reply_to: req.reply_to,
@@ -73,6 +110,8 @@ impl AppState {
             lines_changed_since_sent: false,
             current_start_line: None,
             current_end_line: None,
+            report_item,
+            reactions: vec![],
         };
         c.set_computed(computed);
         self.store.insert_comment(&c).await?;
@@ -88,6 +127,9 @@ impl AppState {
     ) -> ApiResult<Comment> {
         self.store.get_task(task_id).await?;
         let mut c = self.store.get_comment(task_id, id).await?;
+        if let Some(rs) = &patch.reactions {
+            c.reactions = normalize_reactions(rs).map_err(ApiError::BadRequest)?;
+        }
         if let Some(body) = patch.body {
             if c.status != CommentStatus::Pending {
                 return Err(ApiError::Conflict(
@@ -297,6 +339,7 @@ impl AppState {
         reply.sent_at = Some(reply.created_at);
         reply.sent_in_turn = Some(turn_count + 1);
         reply.lines_changed_since_sent = false;
+        reply.reactions = vec![];
         self.store.insert_comment(&reply).await?;
         self.publish(Event::CommentCreated {
             comment: reply.clone(),
@@ -343,7 +386,8 @@ impl AppState {
         };
         let mut files: HashMap<String, Option<Option<String>>> = HashMap::new();
         for mut c in comments {
-            if c.anchor.side == CommentSide::Old {
+            // Old-side lines never move; a comment on a report item has no lines.
+            if c.anchor.side == CommentSide::Old || c.report_item.is_some() {
                 continue;
             }
             let entry = match files.get(&c.anchor.path) {

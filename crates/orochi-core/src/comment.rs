@@ -4,7 +4,7 @@
 //! implementations in `web/src/lib/comments.ts` and must stay byte/behaviour identical
 //! (see docs/api-m2.md).
 
-use crate::ids::{CommentId, TaskId};
+use crate::ids::{CommentId, ReportItemId, TaskId};
 use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,59 @@ pub struct Comment {
     pub lines_changed_since_sent: bool,
     pub current_start_line: Option<u32>,
     pub current_end_line: Option<u32>,
+    /// A comment on a report item (docs/report.md) instead of diff lines: the item's id. Its
+    /// anchor is a placeholder (`REPORT_ANCHOR_PATH`, line 1 of the working tree) and its quote is
+    /// the item's title when the thread started.
+    #[serde(default)]
+    pub report_item: Option<ReportItemId>,
+    /// Emoji reactions the user put on the comment, in the order added. Shown under the comment;
+    /// never sent to the agent.
+    #[serde(default)]
+    pub reactions: Vec<String>,
+}
+
+/// Anchor path of a comment on a report item (`Comment::report_item`): no file has it.
+pub const REPORT_ANCHOR_PATH: &str = "";
+
+/// Most reactions on one comment.
+pub const REACTIONS_MAX: usize = 20;
+/// Longest reaction, in bytes (a ZWJ emoji sequence fits; a sentence does not).
+pub const REACTION_MAX_BYTES: usize = 64;
+
+/// Check and normalise a reaction list: trimmed, no blanks or whitespace inside, short, deduplicated
+/// (first wins), at most `REACTIONS_MAX`.
+pub fn normalize_reactions(rs: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in rs {
+        let r = r.trim();
+        if r.is_empty() {
+            return Err("a reaction must not be blank".into());
+        }
+        if r.len() > REACTION_MAX_BYTES || r.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "{r:?} is not a reaction (one emoji or :shortcode:)"
+            ));
+        }
+        if !out.iter().any(|x| x == r) {
+            out.push(r.to_string());
+        }
+    }
+    if out.len() > REACTIONS_MAX {
+        return Err(format!("at most {REACTIONS_MAX} reactions"));
+    }
+    Ok(out)
+}
+
+/// The anchor of a comment on a report item.
+pub fn report_anchor() -> CommentAnchor {
+    CommentAnchor {
+        snapshot: "live".into(),
+        turn: None,
+        path: REPORT_ANCHOR_PATH.into(),
+        start_line: 1,
+        end_line: 1,
+        side: CommentSide::New,
+    }
 }
 
 impl Comment {
@@ -159,7 +212,14 @@ pub fn compose_message(
         } else {
             format!("@ {}", short_sha(&a.snapshot))
         };
-        let mut s = format!("[c:{}] {}:{} {}", c.id, a.path, range_label(a), place);
+        let mut s = match &c.report_item {
+            Some(item) => format!(
+                "[c:{}] report item [r:{item}] {:?}",
+                c.id,
+                c.quote.first().map_or("", String::as_str)
+            ),
+            None => format!("[c:{}] {}:{} {}", c.id, a.path, range_label(a), place),
+        };
         if let Some(r) = &c.reply_to {
             s.push_str(&format!(" (reply to [c:{r}])"));
         }
@@ -264,6 +324,8 @@ mod tests {
             lines_changed_since_sent: false,
             current_start_line: Some(s),
             current_end_line: Some(e),
+            report_item: None,
+            reactions: vec![],
         }
     }
     fn mkn(id: &str, path: &str, s: u32) -> Comment {
@@ -324,12 +386,57 @@ mod tests {
     }
 
     #[test]
+    fn report_item_comment_names_the_item_and_its_title() {
+        let mut c = mkn("C2", "a.rs", 4);
+        c.anchor = report_anchor();
+        c.quote = strs(&["Use a \"table\""]);
+        c.report_item = Some(ReportItemId("I9".into()));
+        c.body = "Why not a view?".into();
+        let mut r = c.clone();
+        r.id = CommentId("C3".into());
+        r.reply_to = Some(CommentId("C2".into()));
+        r.body = "ok".into();
+        r.created_at = "2026-01-02T00:00:00Z".parse().unwrap();
+        let d = mkn("C1", "a.rs", 4);
+        let m = compose_message(&mut [d, r, c], None, None);
+        assert_eq!(
+            m,
+            "Review comments on your changes (3):\n\n\
+             [c:C2] report item [r:I9] \"Use a \\\"table\\\"\"\nWhy not a view?\n\n\
+             [c:C3] report item [r:I9] \"Use a \\\"table\\\"\" (reply to [c:C2])\nok\n\n\
+             [c:C1] a.rs:4 @ working tree\nb"
+        );
+    }
+
+    #[test]
+    fn reactions_are_checked_and_deduplicated() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize_reactions(&v(&[" 👍", "🎉", "👍"])).unwrap(),
+            v(&["👍", "🎉"])
+        );
+        assert_eq!(
+            normalize_reactions(&v(&["👩‍💻", ":shipit:"])).unwrap(),
+            v(&["👩‍💻", ":shipit:"])
+        );
+        assert!(normalize_reactions(&v(&[""])).is_err());
+        assert!(normalize_reactions(&v(&["two words"])).is_err());
+        assert!(normalize_reactions(&v(&[&"x".repeat(65)])).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!(":e{i}:")).collect();
+        assert!(normalize_reactions(&many).is_err());
+    }
+
+    #[test]
     fn author_defaults_to_user_on_the_wire() {
         let mut v = serde_json::to_value(mkn("C1", "a.rs", 1)).unwrap();
         assert_eq!(v["author"], "user");
         v.as_object_mut().unwrap().remove("author");
+        v.as_object_mut().unwrap().remove("report_item");
+        v.as_object_mut().unwrap().remove("reactions");
         let c: Comment = serde_json::from_value(v).unwrap();
         assert_eq!(c.author, CommentAuthor::User);
+        assert_eq!(c.report_item, None);
+        assert!(c.reactions.is_empty());
         assert_eq!(serde_json::to_value(CommentAuthor::Agent).unwrap(), "agent");
     }
 

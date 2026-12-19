@@ -33,7 +33,7 @@ export const COMMENT_HEADER = (n: number) =>
  * `baseCommit` is the task's base commit, named for old-side comments.
  */
 export function composeMessage(
-  comments: Array<Pick<Comment, 'anchor' | 'body' | 'created_at' | 'id' | 'reply_to'>>,
+  comments: Array<Pick<Comment, 'anchor' | 'body' | 'created_at' | 'id' | 'reply_to' | 'quote' | 'report_item'>>,
   note?: string,
   baseCommit?: string | null,
 ): string {
@@ -50,7 +50,8 @@ export function composeMessage(
           ? '@ working tree'
           : `@ ${shortSha(a.snapshot)}`;
     const reply = c.reply_to ? ` (reply to [c:${c.reply_to}])` : '';
-    parts.push(`[c:${c.id}] ${a.path}:${rangeLabel(a)} ${place}${reply}\n${c.body.trim()}`);
+    const what = c.report_item ? `report item [r:${c.report_item}] ${JSON.stringify(c.quote[0] ?? '')}` : `${a.path}:${rangeLabel(a)} ${place}`;
+    parts.push(`[c:${c.id}] ${what}${reply}\n${c.body.trim()}`);
   }
   const n = (note ?? '').trim();
   if (n) parts.push(`Overall:\n${n}`);
@@ -59,16 +60,16 @@ export function composeMessage(
 
 // ---------- [c:<id>] references in transcript text ----------
 
-export type RefPart = { text: string } | { ref: string };
+export type RefPart = { text: string } | { ref: string } | { item: string };
 
-/** Split text into plain runs and `[c:<id>]` comment references. */
+/** Split text into plain runs, `[c:<id>]` comment references and `[r:<id>]` report item references. */
 export function splitCommentRefs(text: string): RefPart[] {
   const out: RefPart[] = [];
   let last = 0;
-  for (const m of text.matchAll(/\[c:([A-Za-z0-9_-]+)\]/g)) {
+  for (const m of text.matchAll(/\[([cr]):([A-Za-z0-9_-]+)\]/g)) {
     const i = m.index ?? 0;
     if (i > last) out.push({ text: text.slice(last, i) });
-    out.push({ ref: m[1] });
+    out.push(m[1] === 'c' ? { ref: m[2] } : { item: m[2] });
     last = i + m[0].length;
   }
   if (last < text.length) out.push({ text: text.slice(last) });
@@ -76,11 +77,26 @@ export function splitCommentRefs(text: string): RefPart[] {
 }
 
 /** `loader.rs:14-15` for a comment (basename + range, as sent); `comment` when it is unknown. */
-export function commentChipLabel(c: Pick<Comment, 'anchor'> | undefined): string {
+export function commentChipLabel(c: Pick<Comment, 'anchor' | 'quote' | 'report_item'> | undefined): string {
   if (!c) return 'comment';
+  if (c.report_item) return `report: ${clip(c.quote[0] ?? 'item', 40)}`;
   const base = c.anchor.path.split('/').pop() || c.anchor.path;
   return `${base}:${rangeLabel(c.anchor)}`;
 }
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** A comment on a report item, not on diff lines. */
+export const isReportComment = (c: Pick<Comment, 'report_item'>) => !!c.report_item;
+/** The comments a diff view shows (on lines, not on report items). */
+export const lineComments = <T extends Pick<Comment, 'report_item'>>(cs: readonly T[]): T[] => cs.filter((c) => !c.report_item);
+
+/** The reactions the picker offers (GitHub's set). Any emoji works on the wire. */
+export const QUICK_REACTIONS = ['👍', '👎', '😄', '🎉', '😕', '❤️', '🚀', '👀'] as const;
+
+/** The reaction list after the user toggles `emoji` on a comment. */
+export const toggleReaction = (rs: readonly string[] | undefined, emoji: string): string[] =>
+  (rs ?? []).includes(emoji) ? (rs ?? []).filter((r) => r !== emoji) : [...(rs ?? []), emoji];
 
 /** Tool names (with or without the MCP prefix) of the agent's comment reply tool. */
 export const isCommentReplyTool = (name: string) => name === 'comment_reply' || name === 'mcp__orochi__comment_reply';
@@ -200,7 +216,7 @@ export const isThreadResolved = (c: Comment, all: readonly Comment[]) =>
 export function stepTargets(cs: readonly Comment[], v: ViewSnapshot, filePaths: readonly string[], showResolved: boolean): Comment[] {
   const idx = (p: string) => { const i = filePaths.indexOf(p); return i < 0 ? filePaths.length : i; };
   return cs
-    .filter((c) => displayEnd(c, v) !== null && (showResolved || !isThreadResolved(c, cs)))
+    .filter((c) => !c.report_item && displayEnd(c, v) !== null && (showResolved || !isThreadResolved(c, cs)))
     .sort((a, b) =>
       idx(a.anchor.path) - idx(b.anchor.path) ||
       a.anchor.path.localeCompare(b.anchor.path) ||

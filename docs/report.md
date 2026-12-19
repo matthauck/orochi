@@ -54,6 +54,10 @@ Follow-ups are not sent: the user marks them `done` or `dismissed`, or starts a 
 
 Archiving a task with follow-ups still open asks first (`409 open_follow_ups`, [api.md](api.md)), so they are not buried with it; the user can archive anyway. A follow-up shared with a parent that stays is not asked about: the parent's report still shows it.
 
+## Keys
+
+On the Report tab (pane focused; a click anywhere in the pane focuses it): `j` / `k` move, `↵` opens or closes the item, `a` accept, `f` fix, `d` leave it (a follow-up: dismiss / reopen), `e` change a decision or add a note to a review item, `c` comment on any item, `t` start a task from an open follow-up, `o` open the item's subtask or first ref, `u` clear a pending response, `ctrl ↵` send the pending responses (else the pending comments). The hint line under the report lists only the keys the selected item takes; any other says why in a toast.
+
 ## Attention
 
 Report items never make a task "need" the user: held items show as a count on the Report tab (and pending responses as a second count), the way pending comments show on the Diff tab. Anything that needs the user right away still goes through `AskUserQuestion` or a permission prompt.
@@ -72,7 +76,11 @@ Report items never make a task "need" the user: held items show as a count on th
 
 An item without `id` is new (`kind`, `status` and `title` required). With `id` it updates that item of the caller's own report: only the fields given change, `kind` cannot. `supersedes` (a decision id) marks that decision superseded by this one. An empty call (`{}` or `items: []`) returns the current report in compact form, for an agent that lost track after compaction. The result lists each item's id, kind, status and title.
 
-User responses reach the agent as a message starting `[report: responses from the user]`, one line per item naming its id, so the agent can update the item when it has acted.
+User responses reach the agent as a message starting `[report: responses from the user]`, one line per item naming it as `[r:<id>]`, so the agent can update the item when it has acted. `[r:<id>]` is how every message names an item, and the tool accepts it wherever it takes an id.
+
+## Discussing an item
+
+A response is one answer. To discuss an item instead, the user comments on it (the `c` key or **Comment** on an expanded item): a comment thread like a diff comment's, stored as a comment with `report_item` set ([api-m2.md](api-m2.md), "Comments on report items"). It goes out with the next Send of comments (right away, or with the batch) as `[c:<id>] report item [r:<item id>] "<title>"`; the agent answers in the thread with `comment_reply` and updates the item with the report tool if it acts on it. Threads show under the item, are resolved like diff threads, and take emoji reactions.
 
 ## API
 

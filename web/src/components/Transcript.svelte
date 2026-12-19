@@ -26,6 +26,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
+  import ReportChip from './ReportChip.svelte';
   import { agentMessageBody, isMessageTaskTool, messageTaskInput, messageTaskTarget } from '../lib/agentmsg';
   import { chatterRuns, firstLine, fitsOneLine, runNames, runSummary, stoppedLabel, stoppedSubtasks, type ChatterKind, type ChatterRun } from '../lib/chatter';
   import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
@@ -250,7 +251,7 @@
     <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if failed !== null}<span class="sbad">failed</span>{/if}
   </div>
 {/snippet}
-{#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{#each emojiParts(part.text) as ep}{#if 'img' in ep}<img class="emoji-img" src={ep.img} alt={`:${ep.name}:`} title={`:${ep.name}:`} />{:else}{ep.text}{/if}{/each}{/if}{/each}{/if}{/each}{/snippet}
+{#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else if 'item' in part}<ReportChip taskId={task.id} id={part.item} />{:else}{#each emojiParts(part.text) as ep}{#if 'img' in ep}<img class="emoji-img" src={ep.img} alt={`:${ep.name}:`} title={`:${ep.name}:`} />{:else}{ep.text}{/if}{/each}{/if}{/each}{/if}{/each}{/snippet}
 
 {#snippet blockView(b: Block, bi: number)}
   {#if b.kind === 'tool' && b.sub}

@@ -1,6 +1,6 @@
 use crate::util::*;
 use crate::{Result, Store, StoreError};
-use orochi_core::{Comment, CommentAnchor, CommentId, CommentStatus, TaskId};
+use orochi_core::{Comment, CommentAnchor, CommentId, CommentStatus, ReportItemId, TaskId};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
@@ -30,6 +30,10 @@ fn comment_from_row(r: &SqliteRow) -> Result<Comment> {
         lines_changed_since_sent: r.try_get::<i64, _>("lines_changed_since_sent")? != 0,
         current_start_line: opt_u32("current_start_line")?,
         current_end_line: opt_u32("current_end_line")?,
+        report_item: r
+            .try_get::<Option<String>, _>("report_item")?
+            .map(ReportItemId),
+        reactions: parse_json(&r.try_get::<String, _>("reactions")?)?,
     })
 }
 
@@ -39,8 +43,8 @@ impl Store {
             "INSERT INTO comments
              (id,task_id,snapshot,turn,path,start_line,end_line,side,quote,body,status,reply_to,author,
               created_at,sent_at,sent_in_turn,outdated,lines_changed_since_sent,
-              current_start_line,current_end_line)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              current_start_line,current_end_line,report_item,reactions)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(c.id.as_str())
         .bind(c.task_id.as_str())
@@ -62,6 +66,8 @@ impl Store {
         .bind(c.lines_changed_since_sent)
         .bind(c.current_start_line.map(i64::from))
         .bind(c.current_end_line.map(i64::from))
+        .bind(c.report_item.as_ref().map(|r| r.as_str().to_string()))
+        .bind(json_str(&c.reactions)?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -105,11 +111,11 @@ impl Store {
         rows.iter().map(comment_from_row).collect()
     }
 
-    /// Write the mutable fields (body, status, sent_*, computed fields) of an existing comment.
+    /// Write the mutable fields (body, status, sent_*, computed fields, reactions) of an existing comment.
     pub async fn save_comment(&self, c: &Comment) -> Result<()> {
         let res = sqlx::query(
             "UPDATE comments SET body=?, status=?, sent_at=?, sent_in_turn=?, outdated=?,
-             lines_changed_since_sent=?, current_start_line=?, current_end_line=?
+             lines_changed_since_sent=?, current_start_line=?, current_end_line=?, reactions=?
              WHERE id=? AND task_id=?",
         )
         .bind(&c.body)
@@ -120,6 +126,7 @@ impl Store {
         .bind(c.lines_changed_since_sent)
         .bind(c.current_start_line.map(i64::from))
         .bind(c.current_end_line.map(i64::from))
+        .bind(json_str(&c.reactions)?)
         .bind(c.id.as_str())
         .bind(c.task_id.as_str())
         .execute(&self.pool)

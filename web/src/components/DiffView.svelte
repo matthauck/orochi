@@ -7,7 +7,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { api, closeFind, commentsFor, diffCacheKey, diffCache, diffCtl, diffFreeze, diffNav, diffSel, errMsg, loadDiff, setDiffTree, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
-  import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
+  import { commentsByLine, displayEnd, lineComments, type ViewSnapshot } from '../lib/comments';
   import {
     anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed, pinnedTurn, pinRefs,
     pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepFileBy, stepHead, sumStats, turnsShown, unviewedPlan, viewedFileAt, viewedKey,
@@ -350,7 +350,8 @@
     snapshot: data?.to_commit ?? 'live',
     latest: data ? data.to === 'live' || turnOf === task.turn_count : true,
   });
-  const comments = $derived(commentsFor(task.id));
+  // Comments on report items have no lines here (the Report tab shows them).
+  const comments = $derived(lineComments(commentsFor(task.id)));
   const byLine = $derived(commentsByLine(comments, view));
   // Latest-state comments whose line is not rendered anywhere in this diff (file untouched / line out of context).
   const allKeys = $derived(new Set(navItems(data?.files ?? []).map((i) => anchorKey(i))));

@@ -212,11 +212,19 @@ const REPORT_COMMANDS: Command[] = [
   { id: 'report.accept', title: 'Report: accept', category: 'Report', when: inReport, run: reportAct('accept') },
   { id: 'report.fix', title: 'Report: ask for a fix', category: 'Report', when: inReport, run: reportAct('fix') },
   { id: 'report.decline', title: 'Report: leave it / dismiss', category: 'Report', when: inReport, run: reportAct('decline') },
-  { id: 'report.change', title: 'Report: change (with a note)', category: 'Report', when: inReport, run: reportAct('change') },
+  { id: 'report.comment', title: 'Report: comment on the item', category: 'Report', when: inReport, run: reportAct('comment') },
+  { id: 'report.change', title: 'Report: ask for a change / add a note', category: 'Report', when: inReport, run: reportAct('change') },
   { id: 'report.task', title: 'Report: start a task from the follow-up', category: 'Report', when: inReport, run: reportAct('task') },
   { id: 'report.open', title: 'Report: open the subtask or first ref', category: 'Report', when: inReport, run: reportAct('open') },
   { id: 'report.undo', title: 'Report: clear the pending response', category: 'Report', when: inReport, run: reportAct('undo') },
-  { id: 'report.send', title: 'Report: send responses', category: 'Report', when: () => inReport() && !!ui.taskId && pendingCount(reportFor(ui.taskId)) > 0, run: () => { if (ui.taskId) void sendReport(ui.taskId); } },
+  // ctrl-enter on the Report tab: the pending responses, else the pending comments (the tray's ⌃⏎ is shadowed here).
+  { id: 'report.send', title: 'Report: send responses', category: 'Report',
+    when: () => inReport() && !!ui.taskId && (pendingCount(reportFor(ui.taskId)) > 0 || pendingComments(ui.taskId).length > 0),
+    run: () => {
+      if (!ui.taskId) return;
+      if (pendingCount(reportFor(ui.taskId)) > 0) void sendReport(ui.taskId);
+      else void sendPending();
+    } },
 ];
 
 export const COMMANDS: Command[] = [

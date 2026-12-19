@@ -307,7 +307,9 @@
       onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}
       ondblclick={() => setListW(null)} onkeydown={resizeKey}></div>
   </aside>
-  <main class="pane"><TaskPane /></main>
+  <!-- A click or tap anywhere in the open pane gives it the keyboard: its scoped keys (report, diff) then work
+       even when the list had focus (Esc, then a click on a tab). -->
+  <main class="pane" onpointerdown={() => { if ((ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen || ui.forgeOpen) && ui.focus !== 'pane') ui.focus = 'pane'; }}><TaskPane /></main>
   {#if diffNav.find.open && inDomFindView()}<PaneFind />{/if}
 
   <footer class="status">

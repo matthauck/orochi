@@ -544,7 +544,13 @@ pub fn make_render(
     width: u16,
 ) -> DiffRender {
     let (view, _) = review::view_of(data, turn_count);
-    diff::render_review(data, comments, &view, width as usize)
+    // Comments on report items have no lines in any diff.
+    let on_lines: Vec<Comment> = comments
+        .iter()
+        .filter(|c| c.report_item.is_none())
+        .cloned()
+        .collect();
+    diff::render_review(data, &on_lines, &view, width as usize)
 }
 
 /// Drop a cursor / selection that no longer exists in the (new) layout.
