@@ -519,6 +519,9 @@ impl AppState {
             hid: None,
             chain,
             chain_dirty: false,
+            last_turn: None,
+            start_error: None,
+            exit_reported: false,
         };
         // Held by the runner task, so every way the session ends (shutdown, crash, recycle,
         // kill, even a panic) unregisters the pid.
@@ -597,6 +600,9 @@ impl AppState {
         // A task still starting up gets its first prompt from that start, not from a second
         // session spawned here; wait before taking the spawn lock (startup needs it).
         self.wait_activation(task_id).await;
+        // Right after a restart: not before the last daemon's leftovers are sorted out, or
+        // `recover_state` would judge a turn this message started.
+        self.wait_recovered().await;
         self.recover_gone_worktree(task_id).await?;
         // A live session needs no spawn lock. The lock is global and held through a whole
         // spawn (which can reap another session to stay under `max_sessions` and wait for the
@@ -673,6 +679,76 @@ impl AppState {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Start the agent again and send `text` once more: the turn it started never got going
+    /// (`Runner::failed_to_start`). Its transcript entry exists already. Skipped when the user
+    /// brought the session back meanwhile (their message went out with it).
+    ///
+    /// Boxed with a named type: it runs in a session's runner and starts another session,
+    /// which an `async fn` here would make a recursive opaque type.
+    fn retry_turn(
+        self: Arc<Self>,
+        task_id: TaskId,
+        session_id: SessionId,
+        text: String,
+        attachments: Vec<orochi_harness::Attachment>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            self.retry_turn_inner(&task_id, &session_id, text, attachments)
+                .await
+        })
+    }
+
+    async fn retry_turn_inner(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        session_id: &SessionId,
+        text: String,
+        attachments: Vec<orochi_harness::Attachment>,
+    ) {
+        if self.session_handle(task_id).is_some() || self.is_draining() {
+            return;
+        }
+        let r: ApiResult<()> = async {
+            let h = self.ensure_session(task_id).await?;
+            if h.running() {
+                return Ok(());
+            }
+            h.begin_turn();
+            self.set_agent_state(&h.session_id, task_id, AgentState::Running)
+                .await;
+            let (reply, rx) = oneshot::channel();
+            let sent = h.tx.send(Cmd::Send {
+                text,
+                attachments,
+                steer: false,
+                seq: None,
+                reply,
+            });
+            let r = match sent {
+                Err(_) => Err("the session ended".to_string()),
+                Ok(()) => rx.await.unwrap_or_else(|_| Err("the session ended".into())),
+            };
+            if let Err(e) = r {
+                h.end_turn();
+                return Err(ApiError::Internal(e));
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = r {
+            tracing::warn!(task = %task_id, error = %e, "starting the agent again failed");
+            self.system_note(
+                task_id,
+                Some(session_id),
+                SystemLevel::Error,
+                format!("could not start the agent again: {e}"),
+            )
+            .await;
+            self.set_agent_state(session_id, task_id, AgentState::Errored)
+                .await;
         }
     }
 
@@ -1741,16 +1817,34 @@ impl AppState {
         self.info.data_dir.join("clean-shutdown")
     }
 
-    /// On startup: resolve stale permissions and bring active sessions back with `--resume`.
-    /// A turn that was running when the daemon stopped is continued after a clean shutdown
-    /// (restart / upgrade) and marked errored after a crash (it might be what crashed it).
+    /// On startup: [`recover_state`](Self::recover_state) then
+    /// [`resume_recovered`](Self::resume_recovered), with no wait in between ([`crate::run`]
+    /// waits for the ssh key there, see [`session_start_gate`](Self::session_start_gate)).
     pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
+        let r = self.recover_state().await?;
+        self.resume_recovered(r).await;
+        Ok(())
+    }
+
+    /// The first half of startup recovery, which starts no agent process: resolve stale
+    /// permissions, shell runs and sub-work, and decide per active session what happens to a
+    /// turn that was running when the daemon stopped. A turn is continued after a clean
+    /// shutdown (restart / upgrade) and marked errored after a crash (it might be what crashed
+    /// it). Ends [`AppState::wait_recovered`]'s wait.
+    pub async fn recover_state(self: &Arc<Self>) -> ApiResult<Recovery> {
+        let r = self.recover_state_inner().await;
+        self.recovering.send_replace(false);
+        r
+    }
+
+    async fn recover_state_inner(self: &Arc<Self>) -> ApiResult<Recovery> {
         let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
         self.deny_stale_permissions().await;
         self.finish_stale_shell_runs().await;
         let killed = self.stop_subwork_after_restart().await;
         let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut idle_queued: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
+        let mut to_resume: Vec<(Task, Option<orochi_core::Slot>, Session, String)> = Vec::new();
         let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
         for s in self.store.list_active_sessions().await? {
             latest.insert(s.task_id.clone(), s);
@@ -1804,9 +1898,33 @@ impl AppState {
                     }
                 }
             }
-            let Some(hid) = s.harness_session_id.clone() else {
-                continue;
-            };
+            if let Some(hid) = s.harness_session_id.clone() {
+                to_resume.push((task, slot, s, hid));
+            }
+        }
+        Ok(Recovery {
+            clean,
+            killed,
+            active,
+            to_resume,
+            to_continue,
+            idle_queued,
+        })
+    }
+
+    /// The second half of startup recovery: resume the active sessions (`--resume`), continue
+    /// the turns a clean shutdown cut off and deliver held-back messages. A session a user
+    /// message already brought back in the meantime is left alone.
+    pub async fn resume_recovered(self: &Arc<Self>, r: Recovery) {
+        let Recovery {
+            clean,
+            killed,
+            active,
+            to_resume,
+            to_continue,
+            idle_queued,
+        } = r;
+        for (task, slot, s, hid) in to_resume {
             if lock(&self.sessions).len() >= self.config().max_sessions as usize {
                 continue; // resumed lazily on the next message
             }
@@ -1821,6 +1939,13 @@ impl AppState {
                 },
             };
             let _g = self.spawn_lock.lock().await;
+            if self.session_handle(&task.id).is_some() {
+                continue; // a message got there first (`ensure_session`)
+            }
+            // The task may have been archived or deleted while startup waited.
+            let Ok(task) = self.task_not_done(&task.id).await else {
+                continue;
+            };
             if let Err(e) = self
                 .spawn_session(&task, &cwd, &s, Some(&hid), None, None)
                 .await
@@ -1941,7 +2066,6 @@ impl AppState {
         self.restore_limit_resumes().await;
         // Messages waiting for a usage window to reset.
         self.restore_deferred().await;
-        Ok(())
     }
 
     /// Messages still `queued` in the task's transcript: `(seq, text)`.
@@ -2080,6 +2204,23 @@ struct Shown {
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
+/// What [`AppState::recover_state`] found for [`AppState::resume_recovered`] to act on.
+pub struct Recovery {
+    /// The previous daemon shut down cleanly (not a crash).
+    clean: bool,
+    /// Sub-work the restart stopped, by task.
+    killed:
+        std::collections::HashMap<TaskId, Vec<(orochi_core::SubWorkKind, orochi_core::SubWork)>>,
+    /// Tasks with an active session.
+    active: std::collections::HashSet<TaskId>,
+    /// Sessions to bring back with `--resume <id>`, oldest first.
+    to_resume: Vec<(Task, Option<orochi_core::Slot>, Session, String)>,
+    /// Turns cut off by a clean shutdown, with the messages queued behind them.
+    to_continue: Vec<(TaskId, Vec<(u64, String)>)>,
+    /// Idle sessions' held-back messages.
+    idle_queued: Vec<(TaskId, Vec<(u64, String)>)>,
+}
+
 const CONTINUE_AFTER_RESTART: &str = "The orochi daemon restarted while you were working, which \
     interrupted your turn. Continue where you left off; check the state of anything you were in \
     the middle of (a command, a push) before redoing it.";
@@ -2216,7 +2357,23 @@ struct Runner {
     chain: Option<orochi_core::ChainPoint>,
     /// `chain` changed since it was last stored.
     chain_dirty: bool,
+    /// What the latest turn was started with, so it can be sent again if the process dies
+    /// before it got going (see `start_error`).
+    last_turn: Option<(String, Vec<orochi_harness::Attachment>)>,
+    /// A transient error ([`orochi_core::claude_auth::is_transient_start_error`]) from a
+    /// process that had not started yet (no `Init`): held back, since `finish` may start the
+    /// process again instead of showing it.
+    start_error: Option<String>,
+    /// The last event before the process ended was an error, which already said so: no
+    /// second card for the exit.
+    exit_reported: bool,
 }
+
+/// After an agent process fails to start for a transient reason, the turn is tried again once
+/// after this long...
+const START_RETRY_DELAY: Duration = Duration::from_secs(3);
+/// ...at most once per task in this window, so a lasting failure shows instead of looping.
+const START_RETRY_EVERY: Duration = Duration::from_secs(10 * 60);
 
 impl Runner {
     fn sid(&self) -> &SessionId {
@@ -2251,6 +2408,9 @@ impl Runner {
                             }
                             if let Some(seq) = seq.filter(|_| !steer) {
                                 self.record_checkpoint(seq).await;
+                            }
+                            if !steer {
+                                self.last_turn = Some((text.clone(), attachments.clone()));
                             }
                             let msg = UserMessage::text(text).with_attachments(attachments);
                             let r = session.send(msg).await.map_err(|e| e.to_string());
@@ -2451,6 +2611,11 @@ impl Runner {
 
     async fn on_event(&mut self, ev: HarnessEvent) {
         self.handle.touch();
+        self.exit_reported = matches!(ev, HarnessEvent::Error { .. });
+        // A start error held back for `finish`, but the process went on: show it after all.
+        if let Some(m) = self.start_error.take() {
+            self.show_error(m).await;
+        }
         match ev {
             HarnessEvent::Init {
                 harness_id,
@@ -2814,26 +2979,39 @@ impl Runner {
             }
             HarnessEvent::Error { message } => {
                 self.flush(true).await;
-                self.turn_errored = true;
-                // Fallback for a CLI that does not tag the error (`api_error`).
-                if !self.limit_seen && orochi_core::limits::is_limit_error(&message) {
-                    let hint = orochi_core::limits::limit_error_reset(&message);
-                    self.state.schedule_limit_resume(self.tid(), hint);
+                // Not started yet and likely to work on a second try: `finish` decides.
+                if self.hid.is_none()
+                    && self.last_turn.is_some()
+                    && orochi_core::claude_auth::is_transient_start_error(&message)
+                {
+                    self.start_error = Some(message);
+                    return;
                 }
-                if orochi_core::claude_auth::is_auth_error(&message) {
-                    let (state, message) = (self.state.clone(), message.clone());
-                    tokio::spawn(async move { state.claude_auth_rejected(&message).await });
-                }
-                self.state
-                    .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
-                    .await;
-                let (sid, tid) = (self.sid().clone(), self.tid().clone());
-                self.state
-                    .set_agent_state(&sid, &tid, AgentState::Errored)
-                    .await;
+                self.show_error(message).await;
             }
             HarnessEvent::Exited { .. } => {}
         }
+    }
+
+    /// An error from the agent: a card in the transcript, and the task errored.
+    async fn show_error(&mut self, message: String) {
+        self.turn_errored = true;
+        // Fallback for a CLI that does not tag the error (`api_error`).
+        if !self.limit_seen && orochi_core::limits::is_limit_error(&message) {
+            let hint = orochi_core::limits::limit_error_reset(&message);
+            self.state.schedule_limit_resume(self.tid(), hint);
+        }
+        if orochi_core::claude_auth::is_auth_error(&message) {
+            let (state, message) = (self.state.clone(), message.clone());
+            tokio::spawn(async move { state.claude_auth_rejected(&message).await });
+        }
+        self.state
+            .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
+            .await;
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Errored)
+            .await;
     }
 
     /// Output arrived while no turn is pending: claude started a turn on its own, which it does
@@ -3464,6 +3642,7 @@ impl Runner {
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;
+        self.last_turn = Some((text.clone(), attachments.clone()));
         match session
             .send(UserMessage::text(text).with_attachments(attachments))
             .await
@@ -3491,6 +3670,50 @@ impl Runner {
                     .await;
             }
         }
+    }
+
+    /// The process ended before it got going, with a transient error: send the turn again in
+    /// a new process after `START_RETRY_DELAY`, once per `START_RETRY_EVERY`. Otherwise (or
+    /// with no turn to repeat) the error shows as usual. One card either way.
+    async fn failed_to_start(&mut self, message: String) {
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let retry = self.last_turn.take().filter(|_| {
+            let mut m = lock(&self.state.start_retries);
+            let now = Instant::now();
+            if m.get(&tid)
+                .is_some_and(|at| now.duration_since(*at) < START_RETRY_EVERY)
+            {
+                return false;
+            }
+            m.insert(tid.clone(), now);
+            true
+        });
+        let Some((text, attachments)) = retry else {
+            self.state
+                .system_note(&tid, Some(&sid), SystemLevel::Error, message)
+                .await;
+            self.state
+                .set_agent_state(&sid, &tid, AgentState::Errored)
+                .await;
+            return;
+        };
+        tracing::info!(task = %tid, error = %message, "agent failed to start; trying again");
+        self.state
+            .system_note(
+                &tid,
+                Some(&sid),
+                SystemLevel::Warning,
+                format!(
+                    "{message}\n\nThe agent could not start; trying again in {} s.",
+                    START_RETRY_DELAY.as_secs()
+                ),
+            )
+            .await;
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(START_RETRY_DELAY).await;
+            state.retry_turn(tid, sid, text, attachments).await;
+        });
     }
 
     /// Process is gone: clean up registry, permissions and (if unexpected) state.
@@ -3553,17 +3776,27 @@ impl Runner {
                     .await;
             }
             None => {
-                self.state
-                    .system_note(
-                        &tid,
-                        Some(&sid),
-                        SystemLevel::Warning,
-                        format!("agent process exited (code {code:?})"),
-                    )
-                    .await;
-                self.state
-                    .set_agent_state(&sid, &tid, AgentState::Stopped)
-                    .await;
+                if let Some(message) = self.start_error.take() {
+                    self.failed_to_start(message).await;
+                } else if self.exit_reported {
+                    // The error just shown is the exit; the task stays errored.
+                } else {
+                    let how = match code {
+                        Some(c) => format!("with status {c}"),
+                        None => "(killed by a signal)".to_string(),
+                    };
+                    self.state
+                        .system_note(
+                            &tid,
+                            Some(&sid),
+                            SystemLevel::Warning,
+                            format!("the agent process ended unexpectedly {how}"),
+                        )
+                        .await;
+                    self.state
+                        .set_agent_state(&sid, &tid, AgentState::Stopped)
+                        .await;
+                }
             }
         }
     }

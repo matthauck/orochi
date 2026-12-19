@@ -89,9 +89,58 @@ pub fn is_auth_error(message: &str) -> bool {
     .any(|p| m.contains(p))
 }
 
+/// Does this error, from an agent process that ended before it got going, look like a
+/// momentary condition (the network or the login check not ready yet, typically right after a
+/// restart or a wake from sleep) that one more attempt is likely to get past? A definite
+/// login problem ([`is_auth_error`]) is not.
+pub fn is_transient_start_error(message: &str) -> bool {
+    if is_auth_error(message) {
+        return false;
+    }
+    let m = message.to_lowercase();
+    [
+        "network error",
+        "unable to verify organization",
+        "could not be validated",
+        "try again",
+        "econnrefused",
+        "econnreset",
+        "etimedout",
+        "enotfound",
+        "eai_again",
+        "getaddrinfo",
+        "socket hang up",
+        "fetch failed",
+        "connection error",
+        "could not resolve host",
+        "network is unreachable",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_start_errors_are_recognized() {
+        assert!(is_transient_start_error(
+            "claude exited with status 1:\nUnable to verify organization for the current \
+             authentication token. This machine requires organization <org-uuid> but the \
+             token could not be validated. This may be a network error, or the token may \
+             have been revoked. Try again, or run: claude auth login"
+        ));
+        assert!(is_transient_start_error(
+            "API Error: Connection error. (getaddrinfo ENOTFOUND api.example.com)"
+        ));
+        assert!(!is_transient_start_error(
+            "Invalid API key · Please run /login"
+        ));
+        assert!(!is_transient_start_error(
+            "claude exited with status 1:\nSyntaxError"
+        ));
+    }
 
     #[test]
     fn auth_errors_are_recognized() {

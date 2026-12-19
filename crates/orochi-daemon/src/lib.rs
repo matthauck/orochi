@@ -76,7 +76,7 @@ pub use peer::UnixPeer;
 pub use repo_hooks::hook_repo;
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use stop_hook::hook_stop_status;
-pub use supervisor::{ExitMode, SessionHandle};
+pub use supervisor::{ExitMode, Recovery, SessionHandle};
 pub use task_settings::{TaskSettingsChange, TaskSettingsInput};
 pub use tasks::CreateTask;
 
@@ -627,6 +627,98 @@ fn catalog_models(models: &[orochi_harness::codex::CodexModel]) -> Vec<orochi_co
         .collect()
 }
 
+/// Everything that starts agent sessions or runs git over ssh, after the API is up and
+/// [`AppState::recover_state`] is done: wait for the ssh key
+/// ([`AppState::session_start_gate`]), then resume the sessions, resume clones, start tasks
+/// that never started, the rule engine, the forges and the webhook listener.
+pub async fn start_agents(state: Arc<AppState>, recovery: supervisor::Recovery) {
+    state.session_start_gate().await;
+    if *state.shutdown.borrow() {
+        return;
+    }
+    state.resume_recovered(recovery).await;
+    // Before tasks start, so tasks of a repo still cloning find its clone and wait for it.
+    state.resume_clones().await;
+    state.start_unstarted_tasks().await;
+    state.start_rule_engine();
+    state.start_forges();
+    state.purge_unconfigured_forges().await;
+    if state.config().webhook.enabled {
+        match state.config().webhook.resolved_secret() {
+            None => tracing::error!(
+                "[webhook] is enabled but has no secret (set `secret` or OROCHI_WEBHOOK_SECRET); listener not started"
+            ),
+            Some(secret) => match tokio::net::TcpListener::bind(&state.config().webhook.bind).await {
+                Ok(l) => {
+                    tracing::info!("webhook listener on {:?}", l.local_addr().ok());
+                    tokio::spawn(webhook::serve_webhook(state.clone(), l, secret));
+                }
+                Err(e) => tracing::error!(
+                    "binding webhook listener {}: {e}",
+                    state.config().webhook.bind
+                ),
+            },
+        }
+    }
+    tracing::info!("agent sessions started");
+}
+
+/// The servers and the startup task [`start`] spawned.
+pub struct Started {
+    pub http: tokio::task::JoinHandle<std::io::Result<()>>,
+    pub sock: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// [`start_agents`]: waits for the ssh key, then starts sessions.
+    pub startup: tokio::task::JoinHandle<()>,
+}
+
+/// Bring a configured daemon up, in this order: the ssh agent's key; the API on both
+/// listeners; [`AppState::recover_state`] (no agent process yet; a message that arrives
+/// first waits for it); the background jobs; then, in the background, [`start_agents`],
+/// which waits for a locked ssh key before anything starts an agent session.
+pub async fn start(
+    state: Arc<AppState>,
+    listener: tokio::net::TcpListener,
+    unix: tokio::net::UnixListener,
+) -> anyhow::Result<Started> {
+    // Before sessions resume: they get the agent socket.
+    state.start_ssh_agent().await;
+    // The API first: a client can load the UI (and unlock the ssh key) while sessions come
+    // back. Messages it sends wait for `recover_state` (`AppState::wait_recovered`).
+    state.recovering.send_replace(true);
+    let addr = listener.local_addr()?;
+    let http = tokio::spawn(serve_tcp(state.clone(), listener));
+    let sock = tokio::spawn(serve_unix(state.clone(), unix));
+    tracing::info!(
+        "orochi daemon listening on {addr} and {}",
+        state.info.socket_path.display()
+    );
+    let recovery = state.recover_state().await.context("recovering sessions")?;
+    state.install_all_clone_hooks().await;
+    spawn_maintenance(state.clone());
+    config_reload::spawn_sighup(state.clone());
+    let hub = notify::hub_from_config(
+        &state.config().notifications,
+        &state.info.data_dir,
+        state.bus.clone(),
+    );
+    state.set_notifier(hub.clone());
+    notify::spawn_task_watcher(
+        state.clone(),
+        hub,
+        Duration::from_secs(state.config().notifications.long_run_secs),
+    );
+    let rules = state.reload_rules().await;
+    tracing::info!(path = %rules.path.display(), rules = rules.rules.len(), "rules loaded");
+    state.purge_excluded().await;
+
+    let startup = tokio::spawn(start_agents(state.clone(), recovery));
+    Ok(Started {
+        http,
+        sock,
+        startup,
+    })
+}
+
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     raise_fd_limit();
@@ -716,52 +808,11 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     register_codex(&state, codex_cfg);
     // Resolve the login-shell environment in the background; the first spawn waits for it.
     state.user_env.activate(state.config().env.login_shell);
-    // Before sessions resume: they get the agent socket.
-    state.start_ssh_agent().await;
-    state.recover().await.context("recovering sessions")?;
-    state.install_all_clone_hooks().await;
-    // Before tasks start, so tasks of a repo still cloning find its clone and wait for it.
-    state.resume_clones().await;
-    state.start_unstarted_tasks().await;
-    spawn_maintenance(state.clone());
-    config_reload::spawn_sighup(state.clone());
-    let hub = notify::hub_from_config(&state.config().notifications, &data_dir, state.bus.clone());
-    state.set_notifier(hub.clone());
-    notify::spawn_task_watcher(
-        state.clone(),
-        hub,
-        Duration::from_secs(state.config().notifications.long_run_secs),
-    );
-    let rules = state.reload_rules().await;
-    tracing::info!(path = %rules.path.display(), rules = rules.rules.len(), "rules loaded");
-    state.start_rule_engine();
-    state.purge_excluded().await;
-    state.start_forges();
-    state.purge_unconfigured_forges().await;
-
-    tracing::info!(
-        "orochi daemon listening on {addr} and {}",
-        socket_path.display()
-    );
-    if state.config().webhook.enabled {
-        match state.config().webhook.resolved_secret() {
-            None => tracing::error!(
-                "[webhook] is enabled but has no secret (set `secret` or OROCHI_WEBHOOK_SECRET); listener not started"
-            ),
-            Some(secret) => match tokio::net::TcpListener::bind(&state.config().webhook.bind).await {
-                Ok(l) => {
-                    tracing::info!("webhook listener on {:?}", l.local_addr().ok());
-                    tokio::spawn(webhook::serve_webhook(state.clone(), l, secret));
-                }
-                Err(e) => tracing::error!(
-                    "binding webhook listener {}: {e}",
-                    state.config().webhook.bind
-                ),
-            },
-        }
-    }
-    let http = tokio::spawn(serve_tcp(state.clone(), listener));
-    let sock = tokio::spawn(serve_unix(state.clone(), unix));
+    let Started {
+        http,
+        sock,
+        startup,
+    } = start(state.clone(), listener, unix).await?;
 
     let pid_path = data_dir.join(PID_FILE);
     if let Err(e) = std::fs::write(&pid_path, std::process::id().to_string()) {
@@ -772,6 +823,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         _ = state.stop_requested.notified() => {}
     }
     tracing::info!("shutting down");
+    // Still waiting for the ssh key, or starting sessions: stop there.
+    startup.abort();
+    let _ = startup.await;
     state.shutdown_all().await;
     let _ = state.shutdown.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
