@@ -119,7 +119,12 @@ impl AppState {
             self.set_parent(&id, Some(caller.id.clone()), "agent")
                 .await?;
         }
-        let note = format!("started by task {} ({})", caller.title, caller.id.as_str());
+        let note = format!(
+            "{}{} ({})",
+            crate::review_context::SPAWNED_NOTE,
+            caller.title,
+            caller.id.as_str()
+        );
         self.system_note(&id, None, SystemLevel::Info, note).await;
         self.audit(
             "task_spawned",

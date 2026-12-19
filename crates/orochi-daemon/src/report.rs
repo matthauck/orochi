@@ -546,8 +546,8 @@ impl AppState {
             return String::new();
         }
         let mut out = format!(
-            "\n\n[orochi: settled decisions of the parent task {:?}. Follow them; message the \
-             parent task before going against one.]",
+            "\n\n{}{:?}. Follow them; message the parent task before going against one.]",
+            crate::review_context::PARENT_DECISIONS_MARK,
             parent.title
         );
         for d in settled {

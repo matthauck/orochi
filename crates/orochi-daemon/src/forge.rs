@@ -1989,6 +1989,20 @@ impl AppState {
                 crate::rules::agent_prompt(&cmd, url)
             }
         };
+        // A review of a PR one of our work tasks wrote gets what the user asked for and decided
+        // there (`review_context`): local text, nothing from the forge. A slash command's
+        // arguments are left alone, so a review skill still gets just the PR.
+        let first = match kind {
+            orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage
+                if !blank && !crate::rules::is_slash_command(&first) =>
+            {
+                match self.review_context(pr, &repo_id).await {
+                    Some(ctx) => format!("{}\n\n{ctx}", first.trim_end()),
+                    None => first,
+                }
+            }
+            _ => first,
+        };
         let req = crate::CreateTask {
             repo_id,
             title: Some(title),
