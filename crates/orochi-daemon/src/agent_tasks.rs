@@ -822,24 +822,35 @@ impl AppState {
             task_id: me.id.clone(),
             title: me.title.clone(),
         };
-        self.send_task_message(&target.id, body, from).await?;
+        let (queued, _) = self.send_task_message(&target.id, body, from).await?;
         self.audit(
             "task_messaged",
             Some(target.id.as_str()),
             json!({"by_task": me.id, "chars": text.chars().count()}),
         )
         .await;
+        // Held: behind the recipient's running turn (it reads it when that turn ends), or until
+        // a pending daemon restart is over.
+        let head = if queued {
+            format!(
+                "Queued for task {:?} (task {}): it reads it when its current turn ends",
+                target.title,
+                target.id.as_str()
+            )
+        } else {
+            format!(
+                "Delivered to task {:?} (task {})",
+                target.title,
+                target.id.as_str()
+            )
+        };
         Ok(json!({
             "task_id": target.id,
             "title": target.title,
             "delivered": true,
-            "message": format!(
-                // Clients read the id back out of the tool result (`(task <id>)`).
-                "Delivered to task {:?} (task {}). Its answer, if any, arrives as a message from \
-                 it.",
-                target.title,
-                target.id.as_str()
-            ),
+            "queued": queued,
+            // Clients read the id back out of the tool result (`(task <id>)`).
+            "message": format!("{head}. Its answer, if any, arrives as a message from it."),
         }))
     }
 

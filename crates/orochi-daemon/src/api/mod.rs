@@ -38,6 +38,17 @@ pub(crate) fn parse_body<T: DeserializeOwned>(b: &Bytes) -> ApiResult<T> {
 }
 
 /// Like [`parse_body`] but an empty body is treated as `{}`.
+/// Run `fut` as a task of its own and wait for it. Axum drops a handler's future when the
+/// client disconnects; work that must not stop halfway (recording a message, then writing it
+/// to the agent) goes through here so it finishes either way.
+pub(crate) async fn detached<T: Send + 'static>(
+    fut: impl std::future::Future<Output = ApiResult<T>> + Send + 'static,
+) -> ApiResult<T> {
+    tokio::spawn(fut)
+        .await
+        .map_err(|e| ApiError::Internal(format!("send task failed: {e}")))?
+}
+
 pub(crate) fn parse_body_or_empty<T: DeserializeOwned>(b: &Bytes) -> ApiResult<T> {
     if b.iter().all(u8::is_ascii_whitespace) || b.trim_ascii() == b"null" {
         return parse_body(&Bytes::from_static(b"{}"));

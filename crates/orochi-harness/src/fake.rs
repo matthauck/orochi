@@ -44,6 +44,13 @@ struct Shared {
     /// While set, opened sessions keep their `Init` until `release_init` (see `hold_init`).
     hold_init: std::sync::atomic::AtomicBool,
     held: Mutex<Vec<(mpsc::WeakUnboundedSender<HarnessEvent>, HarnessEvent)>>,
+    /// While set, `start` / `resume` wait (a slow spawn) until `release_spawns`.
+    hold_spawns: std::sync::atomic::AtomicBool,
+    spawn_gate: tokio::sync::Notify,
+    /// Spawns waiting at the gate right now.
+    spawns_waiting: AtomicUsize,
+    /// This many coming `send`s fail as if the process had died (see `fail_sends`).
+    fail_sends: AtomicUsize,
 }
 
 /// Scripted harness. Cloning shares state, so tests can keep a handle for assertions
@@ -139,6 +146,43 @@ impl FakeHarness {
                 let _ = tx.send(ev);
             }
         }
+    }
+
+    /// While on, `start` and `resume` do not return until `release_spawns` (a slow spawn:
+    /// claude starting, a login shell, a big checkout).
+    pub fn hold_spawns(&self, on: bool) {
+        self.shared.hold_spawns.store(on, Ordering::SeqCst);
+        if !on {
+            self.shared.spawn_gate.notify_waiters();
+        }
+    }
+
+    /// Let held spawns go on (and stop holding new ones).
+    pub fn release_spawns(&self) {
+        self.hold_spawns(false);
+    }
+
+    /// Spawns waiting for `release_spawns` right now.
+    pub fn spawns_waiting(&self) -> usize {
+        self.shared.spawns_waiting.load(Ordering::SeqCst)
+    }
+
+    /// The next `n` `send`s, on any session, fail the way a write to a dead process does: the
+    /// message is not taken, the call errors and the session exits.
+    pub fn fail_sends(&self, n: usize) {
+        self.shared.fail_sends.store(n, Ordering::SeqCst);
+    }
+
+    async fn spawn_gate(&self) {
+        self.shared.spawns_waiting.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let opened = self.shared.spawn_gate.notified();
+            if !self.shared.hold_spawns.load(Ordering::SeqCst) {
+                break;
+            }
+            opened.await;
+        }
+        self.shared.spawns_waiting.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Emit a normal `TurnEnd` on every opened session (for turns scripted without one).
@@ -248,11 +292,13 @@ impl Harness for FakeHarness {
     }
 
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
+        self.spawn_gate().await;
         let n = self.shared.started.fetch_add(1, Ordering::SeqCst);
         Ok(self.open(spec, format!("fake-{n}")))
     }
 
     async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>> {
+        self.spawn_gate().await;
         self.shared
             .resumed
             .lock()
@@ -338,6 +384,28 @@ impl HarnessSession for FakeSession {
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
         if self.tx.is_none() {
             return Err(HarnessError::NotRunning);
+        }
+        let fail = {
+            let n = &self.shared.fail_sends;
+            let mut cur = n.load(Ordering::SeqCst);
+            loop {
+                if cur == 0 {
+                    break false;
+                }
+                match n.compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => break true,
+                    Err(now) => cur = now,
+                }
+            }
+        };
+        if fail {
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send(HarnessEvent::Exited { code: Some(1) });
+            }
+            return Err(HarnessError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "fake: process gone",
+            )));
         }
         self.push_turn_with(&msg.text, msg.attachments.clone());
         Ok(())

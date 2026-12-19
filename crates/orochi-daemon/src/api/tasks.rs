@@ -226,19 +226,24 @@ pub async fn message(
     let req: MessageReq = parse_body(&body)?;
     super::sessions::check_mobile_text(&caller, &req.text)?;
     super::sessions::check_mobile_prompt(&s, &caller, &TaskId(id.clone())).await?;
-    let (queued, entry) = if req.at_reset {
-        s.send_message_at_reset(&TaskId(id), req.text, &req.attachments, req.pasted)
-            .await?
-    } else {
-        s.send_user_message(
-            &TaskId(id),
-            req.text,
-            req.steer,
-            &req.attachments,
-            req.pasted,
-        )
-        .await?
-    };
+    // Run to the end even if the client goes away (a closed tab, a dropped tunnel, a timeout):
+    // a send cut off halfway could leave its message recorded but never written to the agent.
+    let (queued, entry) = super::detached(async move {
+        if req.at_reset {
+            s.send_message_at_reset(&TaskId(id), req.text, &req.attachments, req.pasted)
+                .await
+        } else {
+            s.send_user_message(
+                &TaskId(id),
+                req.text,
+                req.steer,
+                &req.attachments,
+                req.pasted,
+            )
+            .await
+        }
+    })
+    .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"queued": queued, "entry": entry})),

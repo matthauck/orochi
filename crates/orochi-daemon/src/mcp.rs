@@ -825,6 +825,8 @@ pub struct HttpApprover {
     token_file: Option<std::path::PathBuf>,
     session_id: String,
     worktree_tools: bool,
+    /// How long a connection the daemon refuses is retried ([`CONNECT_RETRY_FOR`]).
+    connect_retry: std::time::Duration,
 }
 
 impl HttpApprover {
@@ -853,7 +855,14 @@ impl HttpApprover {
             token_file: None,
             session_id,
             worktree_tools: false,
+            connect_retry: CONNECT_RETRY_FOR,
         }
+    }
+
+    /// Retry a refused connection for `d` instead of [`CONNECT_RETRY_FOR`].
+    pub fn with_connect_retry(mut self, d: std::time::Duration) -> Self {
+        self.connect_retry = d;
+        self
     }
 
     /// Offer `enter_worktree` / `exit_worktree` (Codex sessions).
@@ -885,7 +894,7 @@ impl Approver for HttpApprover {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("daemon unreachable: {e}"))?;
+            .map_err(|e| request_error(&e, &self.url, None))?;
         let status = resp.status();
         let v: Value = resp
             .json()
@@ -1073,8 +1082,13 @@ impl Approver for HttpApprover {
             _ => return Err("arguments must be an object".into()),
         };
         body.insert("session_id".into(), json!(self.session_id));
-        self.post_internal("/internal/message-task", Value::Object(body))
-            .await
+        // Delivery can wait for the recipient's session to start (a resume).
+        self.post_internal_for(
+            "/internal/message-task",
+            Value::Object(body),
+            MESSAGE_TASK_WAIT,
+        )
+        .await
     }
 }
 
@@ -1091,15 +1105,30 @@ impl HttpApprover {
         body: Value,
         timeout: std::time::Duration,
     ) -> Result<Value, String> {
-        let resp = self
-            .client
-            .post(self.url.replace("/internal/permissions", path))
-            .bearer_auth(self.token())
-            .timeout(timeout)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("daemon unreachable: {e}"))?;
+        // A refused connection never reached the daemon, so it is safe to try again: the
+        // daemon may be restarting. (The token is read again each time; a restart can issue a
+        // new one.)
+        let url = self.url.replace("/internal/permissions", path);
+        let mut backoff = std::time::Duration::from_millis(250);
+        let give_up = std::time::Instant::now() + self.connect_retry;
+        let resp = loop {
+            let r = self
+                .client
+                .post(&url)
+                .bearer_auth(self.token())
+                .timeout(timeout)
+                .json(&body)
+                .send()
+                .await;
+            match r {
+                Err(e) if e.is_connect() && std::time::Instant::now() + backoff < give_up => {
+                    tracing::debug!(error = %e, "daemon not reachable; retrying");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(4));
+                }
+                r => break r.map_err(|e| request_error(&e, &self.url, Some(timeout)))?,
+            }
+        };
         let status = resp.status();
         let v: Value = resp
             .json()
@@ -1113,6 +1142,45 @@ impl HttpApprover {
             return Err(format!("{status}: {m}"));
         }
         Ok(v)
+    }
+}
+
+/// How long a call to the daemon keeps retrying a connection it cannot make (the daemon is
+/// restarting) before reporting it unreachable.
+const CONNECT_RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long `message_task` waits for the daemon: delivering may first resume the recipient's
+/// session. The daemon finishes the delivery even if this call gives up.
+const MESSAGE_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What a failed request to the daemon says: a timeout (the daemon got the request and may
+/// still act on it) reads differently from a connection that could not be made at all.
+/// reqwest's own text ("error sending request for url ...") hides which one it was.
+fn request_error(e: &reqwest::Error, url: &str, timeout: Option<std::time::Duration>) -> String {
+    let mut causes = Vec::new();
+    let mut src = std::error::Error::source(e);
+    while let Some(c) = src {
+        causes.push(c.to_string());
+        src = c.source();
+    }
+    let detail = if causes.is_empty() {
+        e.to_string()
+    } else {
+        causes.join(": ")
+    };
+    let base = url.split("/internal/").next().unwrap_or(url);
+    if e.is_timeout() {
+        let secs = timeout
+            .map(|t| format!(" within {t:?}"))
+            .unwrap_or_default();
+        format!(
+            "the orochi daemon did not answer{secs} (it may be busy or restarting); the request \
+             may still complete, so check before repeating it"
+        )
+    } else if e.is_connect() {
+        format!("daemon unreachable at {base} (not running or restarting?): {detail}")
+    } else {
+        format!("request to the orochi daemon at {base} failed: {detail}")
     }
 }
 
@@ -1433,7 +1501,7 @@ async fn local_worktree(cwd: &Path, name: Option<&str>) -> Result<String, String
 async fn post_unix(socket: &Path, path: &str, body: &Value) -> Result<Value, String> {
     let (status, bytes) = crate::client::unix_request(socket, "POST", path, "", Some(body))
         .await
-        .map_err(|e| format!("daemon unreachable: {e}"))?;
+        .map_err(|e| format!("daemon unreachable at {}: {e}", socket.display()))?;
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("bad daemon response: {e}"))?;
     if !(200..300).contains(&status) {
@@ -1453,7 +1521,7 @@ async fn post_json(url: &str, token: &str, body: &Value) -> Result<Value, String
         .json(body)
         .send()
         .await
-        .map_err(|e| format!("daemon unreachable: {e}"))?;
+        .map_err(|e| request_error(&e, url, None))?;
     let status = resp.status();
     let v: Value = resp
         .json()
@@ -1473,6 +1541,54 @@ async fn post_json(url: &str, token: &str, body: &Value) -> Result<Value, String
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn daemon_errors_say_whether_it_timed_out_or_could_not_connect() {
+        // Nothing listens: a connection error, retried for the window, then reported.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", free.local_addr().unwrap());
+        drop(free);
+        let a = HttpApprover::new(&url, "t".into(), "s".into())
+            .with_connect_retry(std::time::Duration::from_millis(600));
+        let began = std::time::Instant::now();
+        let e = a
+            .post_internal("/internal/list-tasks", json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            e.starts_with("daemon unreachable at http://127.0.0.1:"),
+            "{e}"
+        );
+        assert!(
+            began.elapsed() >= std::time::Duration::from_millis(250),
+            "retried"
+        );
+
+        // A daemon that takes the connection but does not answer: a timeout, which may still
+        // complete, never "unreachable".
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let hold = tokio::spawn(async move {
+            let mut conns = Vec::new();
+            loop {
+                if let Ok((c, _)) = l.accept().await {
+                    conns.push(c);
+                }
+            }
+        });
+        let a = HttpApprover::new(&url, "t".into(), "s".into());
+        let e = a
+            .post_internal_for(
+                "/internal/message-task",
+                json!({}),
+                std::time::Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+        hold.abort();
+        assert!(e.contains("did not answer within 300ms"), "{e}");
+        assert!(!e.contains("unreachable"), "{e}");
+    }
 
     #[tokio::test]
     async fn a_long_call_reports_progress_until_it_answers() {
