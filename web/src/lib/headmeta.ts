@@ -1,6 +1,6 @@
 // Pure helpers for the quiet meta lines of the task and PR page headers.
 
-import { taskSignal, type Tone } from './rowsignal';
+import { staleVerdict, taskSignal, type Tone } from './rowsignal';
 import type { TaskView } from './types';
 
 export interface HeadStatus {
@@ -22,7 +22,7 @@ export function taskHeadStatus(t: TaskView, questions = 0): HeadStatus | null {
   const open = !t.done_at && !t.archived_at && !t.starting;
   const quiet = s.tone === 'dim' || s.tone === 'info' || s.tone === 'ok';
   const dot: Tone | 'mine' = open && t.turn === 'me' && quiet ? 'mine' : s.tone;
-  const detail = open && t.agent_status && t.agent_state !== 'running' ? t.agent_status_reason?.trim() || null : null;
+  const detail = open && t.agent_status && t.agent_state !== 'running' && !staleVerdict(t) ? t.agent_status_reason?.trim() || null : null;
   return { label: cap(s.text), dot, live: !!s.live, detail };
 }
 

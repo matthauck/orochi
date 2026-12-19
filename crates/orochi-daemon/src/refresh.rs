@@ -40,10 +40,10 @@ pub fn classify(event: &str, action: &str) -> HintClass {
             | "locked"
             | "unlocked"
             | "auto_merge_enabled"
-            | "auto_merge_disabled"
-            | "enqueued"
-            | "dequeued",
+            | "auto_merge_disabled",
         ) => HintClass::Dirty,
+        // `enqueued` / `dequeued` (the merge queue) are refetched: a linked task's status
+        // reads "in merge queue" from the PR, and a poll only refetches what `updated_at` dates.
         // Every check run fires `created` then `completed`; only completion can finish CI.
         ("check_run" | "check_suite", a) if !a.is_empty() && a != "completed" => HintClass::Dirty,
         _ => HintClass::Refresh,
@@ -484,6 +484,8 @@ mod tests {
             "closed",
             "review_requested",
             "ready_for_review",
+            "enqueued",
+            "dequeued",
             "",
         ] {
             assert_eq!(classify("pull_request", a), HintClass::Refresh, "{a}");

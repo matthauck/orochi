@@ -773,6 +773,18 @@ fn task_header(
             .agent_status_reason
             .as_deref()
             .filter(|_| t.agent_status.is_some())
+            // A `waiting` / `idle` reason the PR has overtaken (merge queue, CI settled).
+            .filter(|_| {
+                !matches!(
+                    t.agent_status,
+                    Some(orochi_core::AgentStatus::Waiting | orochi_core::AgentStatus::Idle)
+                ) || matches!(
+                    t.status,
+                    orochi_core::TaskStatus::Waiting
+                        | orochi_core::TaskStatus::Idle
+                        | orochi_core::TaskStatus::Stopped
+                )
+            })
         {
             meta.push(reason.to_string());
         }

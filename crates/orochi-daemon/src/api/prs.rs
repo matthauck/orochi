@@ -611,6 +611,10 @@ pub async fn forge_poll(
             .ok_or_else(|| ApiError::NotFound(format!("forge {id} not found")))?],
         None => s.forge_runtimes(),
     };
+    // A manual sync refetches every PR that matters, not only those whose `updated_at` moved.
+    for rt in &targets {
+        rt.force_resync();
+    }
     let polls = futures::future::join_all(targets.iter().map(|rt| s.poll_forge(rt)));
     orochi_forge::api_log::scope("ui: manual poll", polls).await;
     Ok(Json(targets.iter().map(|f| f.status()).collect()))

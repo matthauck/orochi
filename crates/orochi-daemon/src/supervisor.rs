@@ -3031,6 +3031,10 @@ impl Runner {
                 if status == AgentStatus::Done {
                     self.record_shipped(&tid).await;
                 }
+                if status == AgentStatus::Waiting {
+                    let (state, tid) = (self.state.clone(), tid.clone());
+                    tokio::spawn(state.catch_up_ci_finished(tid));
+                }
             }
         }
         self.state.set_agent_state(&sid, &tid, st).await;

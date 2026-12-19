@@ -132,6 +132,10 @@ impl AppState {
                     continue;
                 }
                 if settled || out_of_time {
+                    if settled && on_sha {
+                        crate::state::lock(&self.ci_reported)
+                            .insert(task.id.clone(), d.head_sha.clone());
+                    }
                     let mut v = render(d, settled, on_sha, sha, expect, waited);
                     if unread && !settled {
                         v["interrupted"] = json!(true);
@@ -292,6 +296,74 @@ impl AppState {
             }
             tokio::time::sleep(POLL_EVERY).await;
         }
+    }
+
+    /// A work task ended its turn `waiting`: if its PR's CI has already finished on the head
+    /// the agent did not hear about, replay `ChecksCompleted` to the rules so the "resume after
+    /// CI finishes" wake still comes. The event may have fired while the turn ran (the verdict
+    /// is cleared then, so a rule's `agent_status = waiting` did not match), or the mirror may
+    /// lag: the PR is fetched first, which fires the event itself when it moved. A rule fires
+    /// at most once per PR, event and head (its dedupe), so this never wakes the agent twice.
+    pub(crate) async fn catch_up_ci_finished(self: Arc<Self>, tid: TaskId) {
+        if let Err(e) = self.catch_up_ci_finished_inner(&tid).await {
+            tracing::debug!(%tid, error = %e, "ci catch-up skipped");
+        }
+    }
+
+    async fn catch_up_ci_finished_inner(self: &Arc<Self>, tid: &TaskId) -> ApiResult<()> {
+        let task = self.store.get_task(tid).await?;
+        let Some(number) = task
+            .pr_number
+            .filter(|_| task.kind == orochi_core::TaskKind::Work)
+        else {
+            return Ok(());
+        };
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let Some((owner, name)) = repo.full_name.as_deref().and_then(|f| f.split_once('/')) else {
+            return Ok(());
+        };
+        let forge = self.ci_forge(&repo, owner)?;
+        let key = PrKey::new(&forge, owner, name, number);
+        let fetch = orochi_forge::api_log::scope(
+            "ci catch-up",
+            self.fetch_pr_now(&forge, orochi_forge::PrRef::new(owner, name, number)),
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(20), fetch).await;
+        let (Some(d), Some(row)) = (
+            self.mirrored_pr(&key).await?,
+            self.store.find_pr(&key).await?,
+        ) else {
+            return Ok(());
+        };
+        if d.state != PrState::Open || !d.checks.conclusion.is_terminal() {
+            return Ok(());
+        }
+        if crate::state::lock(&self.ci_reported).get(tid) == Some(&d.head_sha) {
+            return Ok(());
+        }
+        // Still waiting? A message may have started another turn meanwhile.
+        if self.store.get_task_view(tid).await?.agent_status
+            != Some(orochi_core::AgentStatus::Waiting)
+        {
+            return Ok(());
+        }
+        let Some(me) = self.forge_runtime(&forge).and_then(|rt| rt.status().me) else {
+            return Ok(());
+        };
+        tracing::info!(%tid, pr = %row.key(), head = %d.head_sha,
+            "turn ended waiting on finished CI; replaying ChecksCompleted to the rules");
+        self.feed_rules(crate::rule_engine::ForgeNote {
+            key: row.key(),
+            event: orochi_forge::ForgeEvent::ChecksCompleted {
+                pr: d.pr.clone(),
+                conclusion: d.checks.conclusion,
+                head_sha: d.head_sha.clone(),
+            },
+            role: row.my_role,
+            detail: d,
+            me,
+        });
+        Ok(())
     }
 
     pub(crate) async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
@@ -507,6 +579,15 @@ fn render(
             running.len(),
             running.join(", ")
         )
+    } else if !settled
+        && (!missing.is_empty() || c.conclusion == ChecksConclusion::None)
+        && orochi_core::pr::pr_has_conflicts(d.mergeable, d.mergeable_state.as_deref())
+    {
+        // GitHub runs no `pull_request` workflows on a PR that conflicts with its base: the
+        // checks will not start, so waiting for them is not "waiting".
+        "The PR has merge conflicts with its base, so its CI will not start: rebase onto the \
+         base branch and push, then call again."
+            .to_string()
     } else if !settled && !missing.is_empty() {
         format!(
             "Waiting for expected checks that have not started yet: {} ({} of {} started checks \
@@ -787,6 +868,23 @@ mod tests {
         assert!(!settled(&none, None, &expect, NO_CHECKS_GRACE).0);
         // Blank entries expect nothing.
         assert!(settled(&none, None, &[" ".to_string()], NO_CHECKS_GRACE).0);
+    }
+
+    #[test]
+    fn checks_that_cannot_start_on_a_conflicting_pr_say_so() {
+        let mut d = detail(ChecksConclusion::None, "abc");
+        let expect = vec!["Service".to_string(), "Web".to_string()];
+        let v = render(&d, false, true, None, &expect, S);
+        assert!(v["message"]
+            .as_str()
+            .unwrap()
+            .contains("not started yet: Service, Web"));
+        d.mergeable = Some(false);
+        let v = render(&d, false, true, None, &expect, S);
+        assert!(
+            v["message"].as_str().unwrap().contains("merge conflicts"),
+            "{v}"
+        );
     }
 
     #[test]

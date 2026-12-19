@@ -184,6 +184,13 @@ impl ForgeRuntime {
         self.resync.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// [`Self::request_resync`] without the minimum gap: the user asked for a sync ("Sync now"),
+    /// so state GitHub does not date (the merge queue, finished checks) must be refetched too.
+    pub(crate) fn force_resync(&self) {
+        *lock(&self.last_resync) = Some(tokio::time::Instant::now());
+        self.resync.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Override the poll-loop timing (tests).
     pub fn set_timing(&self, t: Timing) {
         *lock(&self.timing) = t;
