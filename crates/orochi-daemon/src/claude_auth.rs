@@ -13,7 +13,8 @@
 //! time limit: the credentials are still stored, only using them fails. So an agent turn that
 //! fails to authenticate marks the login as rejected ([`AppState::claude_auth_rejected`]),
 //! which reports it as signed out, and starts a login flow by itself so clients have a sign-in
-//! URL ready. A login whose `loginExpiresAt` has passed counts as signed out too.
+//! URL ready. A login whose `loginExpiresAt` has passed is only reported as `expired`: agents
+//! keep working on its last access token until that is refused.
 
 use crate::state::{lock, AppState};
 use orochi_core::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState, Event};
@@ -123,22 +124,20 @@ pub fn parse_status(out: &[u8]) -> Result<ClaudeAuthStatus, String> {
     })
 }
 
-/// Apply what `claude auth status` does not know: a login past its `loginExpiresAt`, or one
-/// an agent saw refused (`rejected`), is not usable.
+/// Apply what `claude auth status` does not say: a login past its `loginExpiresAt` is
+/// `expired` (it may still work for a while), one an agent saw refused (`rejected`) is not
+/// usable.
 pub fn effective_status(
     mut s: ClaudeAuthStatus,
     rejected: Option<&str>,
     now: orochi_core::Timestamp,
 ) -> ClaudeAuthStatus {
-    let expired = s
+    let past = s
         .login_expires_at
         .as_deref()
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .is_some_and(|t| t <= now);
-    if s.logged_in && expired {
-        s.logged_in = false;
-        s.rejected = Some("The login has expired.".into());
-    }
+    s.expired = s.logged_in && past;
     if let Some(m) = rejected {
         s.logged_in = false;
         s.rejected = Some(m.to_string());
@@ -148,7 +147,8 @@ pub fn effective_status(
 
 /// A login code as pasted: trimmed, one token, printable ASCII, `<code>#<state>`. `claude`
 /// answers a code without both halves with "Invalid code" and keeps waiting, which would leave
-/// the flow stuck in `verifying`, so such a code is refused here.
+/// the flow stuck in `verifying`, so such a code is refused here. All digits is the code
+/// the emailed sign-in link shows, before authorizing; it belongs in the browser.
 fn clean_code(code: &str) -> Result<&str, LoginError> {
     let code = code.trim();
     if code.is_empty() {
@@ -162,10 +162,17 @@ fn clean_code(code: &str) -> Result<&str, LoginError> {
             "the code must be a single line without spaces",
         ));
     }
+    if code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(LoginError::BadCode(
+            "that code only signs your browser in: enter it in the tab where you typed your \
+             email, then authorize Claude Code there and paste the long code shown after that",
+        ));
+    }
     match code.split_once('#') {
         Some((a, b)) if !a.is_empty() && !b.is_empty() => Ok(code),
         _ => Err(LoginError::BadCode(
-            "the code looks incomplete: copy all of it (it has a # in the middle)",
+            "the code looks incomplete: copy all of the long code shown after you authorize \
+             (it has a # in the middle)",
         )),
     }
 }
@@ -586,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_or_refused_logins_count_as_signed_out() {
+    fn only_a_refused_login_counts_as_signed_out() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-23T12:00:00Z")
             .unwrap()
             .to_utc();
@@ -598,10 +605,13 @@ mod tests {
         };
         let live = effective_status(at("2026-12-21T22:30:30.785Z"), None, now);
         assert!(live.logged_in);
+        assert!(!live.expired);
         assert_eq!(live.rejected, None);
         let expired = effective_status(at("2026-11-23T11:59:59.000Z"), None, now);
-        assert!(!expired.logged_in);
-        assert!(expired.rejected.is_some());
+        assert!(expired.logged_in && expired.expired);
+        assert_eq!(expired.rejected, None);
+        let both = effective_status(at("2026-11-23T11:59:59.000Z"), Some("Failed"), now);
+        assert!(!both.logged_in && both.expired);
         let refused = effective_status(at("2026-12-21T22:30:30.785Z"), Some("Failed"), now);
         assert!(!refused.logged_in);
         assert_eq!(refused.rejected.as_deref(), Some("Failed"));
@@ -620,6 +630,8 @@ mod tests {
         assert!(clean_code("abc#").is_err());
         assert!(clean_code("#abc").is_err());
         assert!(clean_code("a b").is_err());
+        let email = clean_code(" 123456 ").unwrap_err().to_string();
+        assert!(email.contains("signs your browser in"), "{email}");
         assert!(clean_code("a\nb").is_err());
         assert!(clean_code(&"x".repeat(MAX_CODE_LEN + 1)).is_err());
     }

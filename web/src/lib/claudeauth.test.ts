@@ -13,6 +13,10 @@ describe('claude auth', () => {
     expect(claudeChip({ logged_in: false })?.tone).toBe('error');
     expect(claudeChip({ logged_in: false, error: 'boom' })?.text).toBe('Claude?');
     expect(claudeChip({ ...ok, login: flow('awaiting_code') })?.text).toBe('Claude sign-in');
+    const expired = { ...ok, expired: true };
+    expect(claudeChip(expired)).toMatchObject({ text: 'Claude login expired', tone: 'warn' });
+    expect(claudeChip({ ...expired, login: flow('awaiting_code') })).toMatchObject({ text: 'Claude sign-in', tone: 'warn' });
+    expect(claudeChip({ ...expired, logged_in: false, rejected: 'x' })?.text).toBe('Claude signed out');
     const refused = { ...ok, logged_in: false, rejected: 'Failed to authenticate' };
     expect(claudeChip(refused)?.text).toBe('Claude signed out');
     expect(claudeChip(refused)?.tip).toContain('Failed to authenticate');
@@ -27,6 +31,7 @@ describe('claude auth', () => {
     expect(offerSignIn(msg, null)).toBe(true);
     expect(offerSignIn(msg, { ...ok, logged_in: false, rejected: 'x' })).toBe(true);
     expect(offerSignIn(msg, { ...ok, login: flow('awaiting_code') })).toBe(true);
+    expect(offerSignIn(msg, { ...ok, expired: true })).toBe(true);
     expect(offerSignIn(msg, ok)).toBe(false);
     expect(offerSignIn('API Error: 500', { logged_in: false })).toBe(false);
   });
@@ -43,6 +48,7 @@ describe('claude auth', () => {
     expect(accountLine({ logged_in: true, auth_method: 'none' })).toBe('Signed in.');
     expect(accountLine({ logged_in: false })).toBe('Not signed in.');
     expect(accountLine({ logged_in: false, error: 'x' })).toBe('Could not check: x');
+    expect(accountLine({ ...ok, expired: true })).toContain('The login of a@b.c (claude.ai) has expired.');
     expect(accountLine({ ...ok, logged_in: false, rejected: 'Expired.' })).toBe('The login of a@b.c (claude.ai) no longer works: Expired.');
   });
 });

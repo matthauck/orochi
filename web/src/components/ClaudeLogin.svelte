@@ -39,7 +39,7 @@
   async function submit(e: Event) {
     e.preventDefault();
     const c = code.trim();
-    if (!c) { err = 'Paste the code from the sign-in page'; return; }
+    if (!c) { err = 'Paste the long code shown after you authorize'; return; }
     await run(() => api.claudeLoginCode(c, flow?.id));
     if (store.claudeAuth?.login?.state === 'succeeded') toast('Claude is signed in on the host');
   }
@@ -69,8 +69,8 @@
   <div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="cl-title">
     <h3 id="cl-title">Claude on the host</h3>
     {#if s}
-      <p class="acct" class:bad={!s.logged_in}>{accountLine(s)}</p>
-      {#if s.logged_in && s.login_expires_at}<p class="dim">Login expires {new Date(s.login_expires_at).toLocaleString()}.</p>{/if}
+      <p class="acct" class:bad={!s.logged_in} class:warn={s.logged_in && s.expired}>{accountLine(s)}</p>
+      {#if s.logged_in && s.login_expires_at}<p class="dim">Login {s.expired ? 'expired' : 'expires'} {new Date(s.login_expires_at).toLocaleString()}.</p>{/if}
     {:else}
       <p class="dim">Checking the login…</p>
     {/if}
@@ -82,14 +82,22 @@
         <li>
           <a href={flow.url ?? undefined} target="_blank" rel="noopener noreferrer" class="open">Open the sign-in page</a>
           <button class="ghost small" type="button" onclick={copyUrl}>Copy link</button>
-          <div class="dim">Any browser works, on any device. Sign in{flow.console ? ' to the Anthropic Console' : ''} and authorize.</div>
+          <div class="dim">Any browser works, on any device.</div>
+        </li>
+        <li>
+          Sign in{flow.console ? ' to the Anthropic Console' : ''}, then click <b>Authorize</b>
+          <div class="dim">
+            Signing in by email? The button in the email may open a page with a six-digit code: enter that in the
+            tab where you typed your email, not here. If you get signed in but see no Authorize page, open the
+            link from step 1 again in that browser.
+          </div>
         </li>
         <li>
           <form onsubmit={submit}>
-            <label for="cl-code">Paste the code the page shows</label>
+            <label for="cl-code">Paste the long code shown after you authorize</label>
             <div class="row">
               <input id="cl-code" type="text" bind:value={code} bind:this={codeEl} autocomplete="off" autocapitalize="off" spellcheck="false"
-                placeholder="code" disabled={busy || flow.state === 'verifying'} />
+                placeholder="xxxx…#xxxx…" disabled={busy || flow.state === 'verifying'} />
               <button class="primary" type="submit" disabled={busy || flow.state === 'verifying'}>
                 {flow.state === 'verifying' || busy ? 'Checking…' : 'Sign in'}
               </button>
@@ -128,6 +136,7 @@
   .dim { color: var(--fg-dim); font-size: var(--fs-sm); }
   .ok { color: var(--ok); }
   .bad { color: var(--err); }
+  .warn { color: var(--warn); }
   .msg { white-space: pre-wrap; word-break: break-word; }
   ol { padding-left: 1.2em; display: flex; flex-direction: column; gap: var(--sp-3); }
   .open { font-weight: 600; margin-right: 8px; }
