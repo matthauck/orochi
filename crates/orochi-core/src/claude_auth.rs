@@ -17,6 +17,11 @@ pub struct ClaudeAuthStatus {
     /// When the stored OAuth login expires (RFC 3339, as `claude` prints it).
     #[serde(default)]
     pub login_expires_at: Option<String>,
+    /// `login_expires_at` has passed. The login can no longer be renewed, but the access token
+    /// it issued last may keep agents working for a while, so `logged_in` stays `true` until a
+    /// request is refused (`rejected`).
+    #[serde(default)]
+    pub expired: bool,
     /// When the status was read.
     #[serde(default)]
     pub checked_at: Option<Timestamp>,

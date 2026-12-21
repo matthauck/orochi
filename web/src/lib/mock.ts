@@ -864,11 +864,12 @@ export function createMockApi(): Api {
       if (!claudeLogin) throw new ApiError(404, 'not_found', 'no login in progress');
       if (id && id !== claudeLogin.id) throw new ApiError(409, 'conflict', 'that login is no longer the current one; start a new one');
       if (claudeLogin.state !== 'awaiting_code') throw new ApiError(409, 'conflict', `the login is not waiting for a code (it is ${claudeLogin.state})`);
-      if (!/^[^#]+#[^#]/.test(code_)) throw new ApiError(400, 'bad_request', 'the code looks incomplete: copy all of it (it has a # in the middle)');
+      if (/^\d+$/.test(code_)) throw new ApiError(400, 'bad_request', 'that code only signs your browser in: enter it in the tab where you typed your email, then authorize Claude Code there and paste the long code shown after that');
+      if (!/^[^#]+#[^#]/.test(code_)) throw new ApiError(400, 'bad_request', 'the code looks incomplete: copy all of the long code shown after you authorize (it has a # in the middle)');
       // `bad#…` fails, like an expired code.
       const ok = !code_.startsWith('bad#');
       claudeLogin = { ...claudeLogin, state: ok ? 'succeeded' : 'failed', message: ok ? 'Login successful.' : "Login failed: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code." };
-      if (ok) claudeAuth = { ...claudeAuth, logged_in: true, rejected: null, auth_method: 'claude.ai', email: 'you@example.com', login_expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() };
+      if (ok) claudeAuth = { ...claudeAuth, logged_in: true, expired: false, rejected: null, auth_method: 'claude.ai', email: 'you@example.com', login_expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() };
       emit({ type: 'claude_auth', status: claudeStatus() });
       return claudeStatus();
     },

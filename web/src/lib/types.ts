@@ -507,11 +507,13 @@ export interface ClaudeAuthStatus {
   auth_method?: string | null;
   email?: string | null;
   login_expires_at?: string | null;
+  /** Past `login_expires_at`: sign in again. Agents may still work until a request is refused, so `logged_in` stays true. */
+  expired?: boolean;
   checked_at?: string | null;
   /** `claude auth status` could not be run or parsed. */
   error?: string | null;
   /** Why a login `claude auth status` calls signed in is not usable: an agent's request was
-   *  refused (claude's message), or it is past `login_expires_at`. `logged_in` is false then. */
+   *  refused (claude's message). `logged_in` is false then. */
   rejected?: string | null;
   login?: ClaudeLoginFlow | null;
 }
