@@ -13,10 +13,21 @@
   let err = $state('');
   let codeEl: HTMLInputElement | undefined = $state();
   let startBtn: HTMLButtonElement | undefined = $state();
+  let doneBtn: HTMLButtonElement | undefined = $state();
+  // The sign-in finished while this dialog was open: nothing is left to do but close it. (The
+  // daemon keeps a finished flow, so its state alone would also match when reopened later.)
+  let wasActive = $state(false);
+  const done = $derived(wasActive && flow?.state === 'succeeded');
+  /** Only then is signing in the button to press. */
+  const needsLogin = $derived(!s?.logged_in || !!s.expired || flow?.state === 'failed');
 
   onMount(() => (flow?.state === 'awaiting_code' ? codeEl : startBtn)?.focus());
   $effect(() => {
+    if (loginActive(flow)) wasActive = true;
     if (flow?.state === 'awaiting_code') codeEl?.focus();
+  });
+  $effect(() => {
+    if (done) doneBtn?.focus();
   });
 
   const close = () => (ui.claudeLogin = false);
@@ -105,13 +116,13 @@
           </form>
         </li>
       </ol>
-    {:else if flow?.state === 'succeeded'}
+    {:else if done && flow}
       <p class="ok">{flow.message ?? 'Login successful.'}</p>
     {:else if flow?.state === 'failed'}
       <p class="bad msg">{flow.message ?? 'The login failed.'}</p>
     {/if}
 
-    {#if !loginActive(flow)}
+    {#if !loginActive(flow) && !done}
       <p class="dim">{s?.logged_in ? 'Signing in again replaces the current login for every agent on this host.' : 'Agents on this host cannot run until Claude is signed in.'}</p>
     {/if}
     {#if err}<p class="bad msg" role="alert">{err}</p>{/if}
@@ -120,10 +131,12 @@
       {#if loginActive(flow)}
         <button class="ghost" onclick={cancel} disabled={busy}>Cancel sign-in</button>
         <button class="ghost" onclick={close}>Hide <kbd>esc</kbd></button>
+      {:else if done}
+        <button class="primary" bind:this={doneBtn} onclick={close}>Done</button>
       {:else}
         <button class="ghost" onclick={close}>Close <kbd>esc</kbd></button>
         <button class="ghost" onclick={() => start(true)} disabled={busy} title="Sign in with an Anthropic Console account (API usage billing)">Use Console</button>
-        <button class="primary" bind:this={startBtn} onclick={() => start(false)} disabled={busy}>
+        <button class={needsLogin ? 'primary' : 'ghost'} bind:this={startBtn} onclick={() => start(false)} disabled={busy}>
           {busy ? 'Starting…' : flow?.state === 'failed' ? 'Try again' : s?.logged_in ? 'Sign in again' : 'Sign in'}
         </button>
       {/if}
