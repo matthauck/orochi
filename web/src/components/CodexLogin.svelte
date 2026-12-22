@@ -11,8 +11,19 @@
   let busy = $state(false);
   let err = $state('');
   let startBtn: HTMLButtonElement | undefined = $state();
+  let doneBtn: HTMLButtonElement | undefined = $state();
+  // As in ClaudeLogin: the sign-in finished while this dialog was open.
+  let wasActive = $state(false);
+  const done = $derived(wasActive && flow?.state === 'succeeded');
+  /** Only then is signing in the button to press. */
+  const needsLogin = $derived(!s?.logged_in || flow?.state === 'failed');
 
   onMount(() => startBtn?.focus());
+
+  $effect(() => {
+    if (loginActive(flow)) wasActive = true;
+    if (done) doneBtn?.focus();
+  });
 
   const close = () => (ui.codexLogin = false);
 
@@ -88,13 +99,13 @@
           </li>
         {/if}
       </ol>
-    {:else if flow?.state === 'succeeded'}
+    {:else if done && flow}
       <p class="ok">{flow.message ?? 'Signed in.'}</p>
     {:else if flow?.state === 'failed'}
       <p class="bad msg">{flow.message ?? 'The sign-in failed.'}</p>
     {/if}
 
-    {#if s?.available && !loginActive(flow)}
+    {#if s?.available && !loginActive(flow) && !done}
       <p class="dim">{s.logged_in ? 'Signing in again replaces the current login for every Codex agent on this host.' : 'OpenAI models cannot run until Codex is signed in.'}</p>
     {/if}
     {#if err}<p class="bad msg" role="alert">{err}</p>{/if}
@@ -103,11 +114,13 @@
       {#if loginActive(flow)}
         <button class="ghost" onclick={cancel} disabled={busy}>Cancel sign-in</button>
         <button class="ghost" onclick={close}>Hide <kbd>esc</kbd></button>
+      {:else if done}
+        <button class="primary" bind:this={doneBtn} onclick={close}>Done</button>
       {:else}
         <button class="ghost" onclick={close}>Close <kbd>esc</kbd></button>
         {#if s?.available}
           <button class="ghost" onclick={() => start('browser')} disabled={busy} title="Sign in with a browser on the host itself (no code to enter)">Browser on the host</button>
-          <button class="primary" bind:this={startBtn} onclick={() => start('device_code')} disabled={busy}>
+          <button class={needsLogin ? 'primary' : 'ghost'} bind:this={startBtn} onclick={() => start('device_code')} disabled={busy}>
             {busy ? 'Starting…' : flow?.state === 'failed' ? 'Try again' : s.logged_in ? 'Sign in again' : 'Sign in'}
           </button>
         {/if}
