@@ -31,6 +31,13 @@ describe('buildsChip', () => {
     expect(c.tip).toContain('waiting: cargo build (Fix the parser), needs ~3.0 GB');
   });
 
+  it('says how much of the free memory is spoken for', () => {
+    const s = status([b(2, 'queued', 't1')]);
+    expect(buildsChip(s, title)!.tip).not.toContain('Of that');
+    const c = buildsChip({ ...s, reserved_memory_bytes: 1.5 * GB, keep_free_memory_bytes: 2.4 * GB }, title)!;
+    expect(c.tip).toContain('Of that, 1.5 GB reserved for running builds and 2.4 GB always kept free.');
+  });
+
   it('warns when builds only wait', () => {
     const c = buildsChip(status([b(2, 'queued', 't1')]), title)!;
     expect(c.tone).toBe('warn');
