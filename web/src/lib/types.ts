@@ -584,6 +584,10 @@ export interface BuildsStatus {
   builds: BuildInfo[];
   total_memory_bytes: number;
   available_memory_bytes: number;
+  /** Held for what running builds are still expected to need (absent from older daemons). */
+  reserved_memory_bytes?: number;
+  /** Kept free besides (`[limits] gate_free_memory`). */
+  keep_free_memory_bytes?: number;
   pressure: 'normal' | 'warn' | 'critical';
 }
 

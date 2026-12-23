@@ -39,7 +39,8 @@ pub struct BuildInfo {
     pub state: BuildState,
     /// Memory of its process tree now (resident; physical footprint on macOS).
     pub memory_bytes: u64,
-    /// Expected peak, learned from earlier runs of the same command in the same repo.
+    /// Expected peak, learned from earlier runs of the same command in the same repo
+    /// (their median, at most half of RAM).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_bytes: Option<u64>,
     pub queued_at: Timestamp,
@@ -55,5 +56,11 @@ pub struct BuildsStatus {
     pub builds: Vec<BuildInfo>,
     pub total_memory_bytes: u64,
     pub available_memory_bytes: u64,
+    /// Part of the available memory held for what running builds are still expected to need.
+    #[serde(default)]
+    pub reserved_memory_bytes: u64,
+    /// Kept free besides (`[limits] gate_free_memory`).
+    #[serde(default)]
+    pub keep_free_memory_bytes: u64,
     pub pressure: MemoryPressure,
 }

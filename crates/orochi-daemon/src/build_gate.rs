@@ -8,10 +8,13 @@
 //! - **Admission.** Builds queue first-come. The first in line starts when, after its expected
 //!   peak memory and what running builds are still expected to grow by, at least
 //!   `[limits] gate_free_memory` stays free; a build with nothing else running always starts.
+//!   A running build whose memory stopped climbing (it is running tests, say) gives up its
+//!   reservation over a minute.
 //!   The waiting build prints `orochi: waiting for memory (…)`.
 //! - **Learned estimates.** While a build runs the daemon samples its process tree's memory every
-//!   second; its peak is kept per repo, tool and subcommand (`<data_dir>/build-gate/
-//!   estimates.json`, last five runs), and the largest of those is the next run's estimate.
+//!   second; its peak is kept per repo, tool, subcommand and cargo package selection
+//!   (`<data_dir>/build-gate/estimates.json`, last five runs). The median of those, at most
+//!   half of RAM, is the next run's estimate, so one unusual run does not hold up the rest.
 //! - **Pause.** Under critical memory pressure with two or more builds running, the most
 //!   recently started one is stopped (`SIGSTOP` to its tree) and continued once pressure is
 //!   back to normal (one step every few seconds). The build prints that it is paused.
@@ -41,6 +44,12 @@ const DEFAULT_ESTIMATE: u64 = 1 << 30;
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// Between two pauses or resumes.
 const PAUSE_COOLDOWN: Duration = Duration::from_secs(5);
+/// A running build keeps its whole reservation until it has set no new peak for this long, then
+/// gives it up evenly over `RESERVE_FADE`.
+const RESERVE_HOLD: Duration = Duration::from_secs(30);
+const RESERVE_FADE: Duration = Duration::from_secs(60);
+/// How often clients get fresh numbers while a build waits or is paused.
+const REPUBLISH_EVERY: Duration = Duration::from_secs(5);
 /// Peaks kept per command.
 const KEEP_PEAKS: usize = 5;
 /// The marker the shims skip directories by, so none runs another orochi shim as the tool.
@@ -90,18 +99,53 @@ struct Build {
     pid: Option<i32>,
     started: Option<Instant>,
     peak: u64,
+    /// When it last set a new peak (or started, or was continued).
+    grew: Option<Instant>,
     tx: mpsc::UnboundedSender<GateReply>,
     last_queued: Option<QueuedInfo>,
+}
+
+impl Build {
+    fn sample(&mut self, bytes: u64, now: Instant) {
+        self.info.memory_bytes = bytes;
+        if bytes > self.peak {
+            self.peak = bytes;
+            self.grew = Some(now);
+        }
+    }
+
+    /// What it is still expected to grow by; 0 while queued. A paused build keeps all of it.
+    fn reserved(&self, now: Instant) -> u64 {
+        let left = self
+            .info
+            .estimate_bytes
+            .unwrap_or(DEFAULT_ESTIMATE)
+            .saturating_sub(self.info.memory_bytes);
+        match self.info.state {
+            BuildState::Queued => 0,
+            BuildState::Paused => left,
+            BuildState::Running => {
+                let quiet = self
+                    .grew
+                    .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+                let faded = quiet.saturating_sub(RESERVE_HOLD).min(RESERVE_FADE);
+                let keep = (RESERVE_FADE - faded).as_millis();
+                (u128::from(left) * keep / RESERVE_FADE.as_millis()) as u64
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Inner {
     next_id: u64,
     builds: BTreeMap<u64, Build>,
-    /// Recent peaks by `repo|tool|subcommand`.
+    /// Recent peaks by [`estimate_key`].
     estimates: HashMap<String, Vec<u64>>,
     last_action: Option<Instant>,
     mem: MemSnapshot,
+    /// `gate_free_memory` in bytes.
+    margin: u64,
 }
 
 /// The gate's state in [`AppState`].
@@ -130,6 +174,26 @@ fn subcommand(args: &[String]) -> String {
         .find(|a| !a.starts_with('-') && !a.starts_with('+') && !a.contains('='))
         .cloned()
         .unwrap_or_default()
+}
+
+/// `repo|tool|subcommand`, plus `|workspace` or `|package` for a cargo command that selects
+/// packages: a whole-workspace run says little about one package's, and the reverse.
+fn estimate_key(repo: Option<&str>, tool: &str, args: &[String]) -> String {
+    let mut key = format!("{}|{tool}|{}", repo.unwrap_or("?"), subcommand(args));
+    if tool == "cargo" {
+        // After `--` come the program's own arguments.
+        let own = || args.iter().map(String::as_str).take_while(|a| *a != "--");
+        if own().any(|a| a == "--workspace" || a == "--all") {
+            key.push_str("|workspace");
+        } else if own().any(|a| {
+            a == "--package"
+                || a.starts_with("--package=")
+                || (a.starts_with("-p") && !a.starts_with("--"))
+        }) {
+            key.push_str("|package");
+        }
+    }
+    key
 }
 
 /// `tool args…`, shortened for display.
@@ -203,10 +267,21 @@ exec "$OROCHI_GATE_BIN" gate --tool "$tool" -- "$real" "$@"
 }
 
 impl Inner {
-    fn estimate(&self, key: &str) -> Option<u64> {
-        self.estimates
-            .get(key)
-            .and_then(|v| v.iter().copied().max())
+    /// The median recent peak (the higher middle one of an even count), at most half of RAM.
+    fn estimate(&self, key: &str, total: u64) -> Option<u64> {
+        let mut peaks = self.estimates.get(key)?.clone();
+        peaks.sort_unstable();
+        let median = peaks.get(peaks.len() / 2).copied()?;
+        Some(if total > 0 {
+            median.min(total / 2)
+        } else {
+            median
+        })
+    }
+
+    /// What running and paused builds are still expected to grow by.
+    fn reserved(&self, now: Instant) -> u64 {
+        self.builds.values().map(|b| b.reserved(now)).sum()
     }
 
     fn status(&self, enabled: bool) -> BuildsStatus {
@@ -215,12 +290,14 @@ impl Inner {
             builds: self.builds.values().map(|b| b.info.clone()).collect(),
             total_memory_bytes: self.mem.total,
             available_memory_bytes: self.mem.available,
+            reserved_memory_bytes: self.reserved(Instant::now()),
+            keep_free_memory_bytes: self.margin,
             pressure: self.mem.pressure,
         }
     }
 
     /// Admit from the head of the queue while memory allows. True if anything changed state.
-    fn admit(&mut self, margin: u64) -> bool {
+    fn admit(&mut self, margin: u64, now: Instant) -> bool {
         let mut changed = false;
         let queued: Vec<u64> = self
             .builds
@@ -230,31 +307,21 @@ impl Inner {
             .collect();
         let mut blocked = false;
         for (pos, id) in queued.iter().enumerate() {
-            let running: Vec<(u64, u64)> = self
+            let alone = self
                 .builds
                 .values()
-                .filter(|b| b.info.state != BuildState::Queued)
-                .map(|b| {
-                    (
-                        b.info.estimate_bytes.unwrap_or(DEFAULT_ESTIMATE),
-                        b.info.memory_bytes,
-                    )
-                })
-                .collect();
-            // What running builds are still expected to grow by.
-            let reserved: u64 = running
-                .iter()
-                .map(|(est, now)| est.saturating_sub(*now))
-                .sum();
+                .all(|b| b.info.state == BuildState::Queued);
+            let reserved = self.reserved(now);
             let Some(b) = self.builds.get_mut(id) else {
                 continue;
             };
             let need = b.info.estimate_bytes.unwrap_or(DEFAULT_ESTIMATE);
             let fits = self.mem.pressure != MemoryPressure::Critical
                 && self.mem.available >= reserved + need + margin;
-            if !blocked && (running.is_empty() || fits) {
+            if !blocked && (alone || fits) {
                 b.info.state = BuildState::Running;
-                b.started = Some(Instant::now());
+                b.started = Some(now);
+                b.grew = Some(now);
                 b.info.started_at = Some(chrono::Utc::now());
                 let _ = b.tx.send(GateReply {
                     admit: Some(b.info.id),
@@ -321,6 +388,8 @@ impl Inner {
             b.info.state = if stop {
                 BuildState::Paused
             } else {
+                // It was stopped, not done growing.
+                b.grew = Some(now);
                 BuildState::Running
             };
             let _ = b.tx.send(GateReply {
@@ -430,8 +499,11 @@ impl AppState {
     /// `GET /api/builds`.
     pub(crate) fn builds_status(&self) -> BuildsStatus {
         let enabled = self.config().limits.gate && lock(&self.gate.socket).is_some();
+        let mem = self.gate_memory();
+        let margin = self.gate_margin(mem.total);
         let mut g = lock(&self.gate.inner);
-        g.mem = self.gate_memory();
+        g.mem = mem;
+        g.margin = margin;
         g.status(enabled)
     }
 
@@ -447,7 +519,7 @@ impl AppState {
         let changed = {
             let mut g = lock(&self.gate.inner);
             g.mem = mem;
-            g.admit(margin)
+            g.admit(margin, Instant::now())
         };
         if changed {
             self.publish_builds();
@@ -477,18 +549,14 @@ impl AppState {
                 .map(|t| t.repo_id.as_str().to_string()),
             None => None,
         };
-        let key = format!(
-            "{}|{}|{}",
-            repo.as_deref().unwrap_or("?"),
-            req.tool,
-            subcommand(&req.args)
-        );
+        let key = estimate_key(repo.as_deref(), &req.tool, &req.args);
+        let total = self.gate_memory().total;
         let (tx, mut rx) = mpsc::unbounded_channel::<GateReply>();
         let id = {
             let mut g = lock(&self.gate.inner);
             g.next_id += 1;
             let id = g.next_id;
-            let estimate = g.estimate(&key);
+            let estimate = g.estimate(&key, total);
             g.builds.insert(
                 id,
                 Build {
@@ -507,6 +575,7 @@ impl AppState {
                     pid: None,
                     started: None,
                     peak: 0,
+                    grew: None,
                     tx,
                     last_queued: None,
                 },
@@ -574,6 +643,7 @@ impl AppState {
     async fn gate_monitor(self: Arc<Self>) {
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut published = Instant::now();
         loop {
             tick.tick().await;
             if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -597,20 +667,25 @@ impl AppState {
             let mem = self.gate_memory();
             let margin = self.gate_margin(mem.total);
             let pause = self.config().limits.pause_on_pressure;
-            let changed = {
+            let now = Instant::now();
+            let (changed, held) = {
                 let mut g = lock(&self.gate.inner);
                 g.mem = mem;
                 for (id, bytes) in sampled {
                     if let Some(b) = g.builds.get_mut(&id) {
-                        b.info.memory_bytes = bytes;
-                        b.peak = b.peak.max(bytes);
+                        b.sample(bytes, now);
                     }
                 }
-                let admitted = g.admit(margin);
-                let paused = pause && g.pause_or_resume(margin, Instant::now());
-                admitted || paused
+                let admitted = g.admit(margin, now);
+                let paused = pause && g.pause_or_resume(margin, now);
+                let held = g
+                    .builds
+                    .values()
+                    .any(|b| b.info.state != BuildState::Running);
+                (admitted || paused, held)
             };
-            if changed {
+            if changed || (held && now.duration_since(published) >= REPUBLISH_EVERY) {
+                published = now;
                 self.publish_builds();
             }
         }
@@ -859,6 +934,7 @@ mod tests {
                 pid: None,
                 started: (state != BuildState::Queued).then(Instant::now),
                 peak: 0,
+                grew: None,
                 tx,
                 last_queued: None,
             },
@@ -884,7 +960,7 @@ mod tests {
         let mut g = inner(0);
         let (b, mut rx) = build(1, BuildState::Queued, 0, Some(8 * GB));
         g.builds.insert(1, b);
-        assert!(g.admit(2 * GB));
+        assert!(g.admit(2 * GB, Instant::now()));
         assert_eq!(rx.try_recv().unwrap().admit, Some(1));
         assert_eq!(g.builds[&1].info.state, BuildState::Running);
     }
@@ -901,19 +977,84 @@ mod tests {
         g.builds.insert(2, a);
         g.builds.insert(3, s);
         // 6 free - 3 reserved = 3 < 2 needed + 2 margin: both wait, the small one too.
-        assert!(!g.admit(2 * GB));
+        assert!(!g.admit(2 * GB, Instant::now()));
         let q = ra.try_recv().unwrap().queued.unwrap();
         assert_eq!((q.ahead, q.free_bytes, q.need_bytes), (0, 3 * GB, 4 * GB));
         assert_eq!(rs.try_recv().unwrap().queued.unwrap().ahead, 1);
         // No repeat while nothing moves.
-        assert!(!g.admit(2 * GB));
+        assert!(!g.admit(2 * GB, Instant::now()));
         assert!(ra.try_recv().is_err());
         // The running build reached its peak: 6 - 0 reserved >= 4: the first goes; the small
         // one fits after it too (6 - 2 reserved >= 0.1 + 2).
         g.builds.get_mut(&1).unwrap().info.memory_bytes = 4 * GB;
-        assert!(g.admit(2 * GB));
+        assert!(g.admit(2 * GB, Instant::now()));
         assert_eq!(ra.try_recv().unwrap().admit, Some(2));
         assert_eq!(rs.try_recv().unwrap().admit, Some(3));
+    }
+
+    #[test]
+    fn a_settled_build_gives_up_its_reservation() {
+        let mut g = inner(11 * GB);
+        let t0 = Instant::now();
+        let (mut r, _rr) = build(1, BuildState::Running, 0, Some(8 * GB));
+        r.sample(GB, t0);
+        let (a, _ra) = build(2, BuildState::Queued, 0, Some(8 * GB));
+        g.builds.insert(1, r);
+        g.builds.insert(2, a);
+        // Still climbing: 11 free - 7 reserved < 8 + 2.
+        assert!(!g.admit(2 * GB, t0 + RESERVE_HOLD));
+        // A lower sample is no growth; the reservation fades from what is left now.
+        g.builds
+            .get_mut(&1)
+            .unwrap()
+            .sample(0, t0 + Duration::from_secs(10));
+        let half = g.reserved(t0 + RESERVE_HOLD + RESERVE_FADE / 2);
+        assert!(half > 3 * GB && half <= 4 * GB, "{half}");
+        // Paused, it still has its growth ahead.
+        let done = t0 + RESERVE_HOLD + RESERVE_FADE;
+        g.builds.get_mut(&1).unwrap().info.state = BuildState::Paused;
+        assert_eq!(g.reserved(done), 8 * GB);
+        g.builds.get_mut(&1).unwrap().info.state = BuildState::Running;
+        assert_eq!(g.reserved(done), 0);
+        assert!(g.admit(2 * GB, done));
+        assert_eq!(g.builds[&2].info.state, BuildState::Running);
+    }
+
+    #[test]
+    fn estimates_are_the_median_capped_at_half_of_ram() {
+        let mut g = inner(0);
+        let mut est = |peaks: &[u64], total: u64| {
+            g.estimates.insert("k".into(), peaks.to_vec());
+            g.estimate("k", total)
+        };
+        assert_eq!(est(&[3, 100, 1, 4, 2], 16 * GB), Some(3));
+        assert_eq!(est(&[1, 5], 16 * GB), Some(5));
+        assert_eq!(est(&[20 * GB], 16 * GB), Some(8 * GB));
+        assert_eq!(est(&[20 * GB], 0), Some(20 * GB));
+        assert_eq!(est(&[], 16 * GB), None);
+        assert_eq!(g.estimate("other", 16 * GB), None);
+    }
+
+    #[test]
+    fn package_selections_are_learned_apart() {
+        let k = |tool: &str, line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            estimate_key(Some("r"), tool, &args)
+        };
+        assert_eq!(k("cargo", "test --locked"), "r|cargo|test");
+        assert_eq!(k("cargo", "test --workspace"), "r|cargo|test|workspace");
+        assert_eq!(k("cargo", "test --all"), "r|cargo|test|workspace");
+        for a in [
+            "test -p a -p b",
+            "test -pa",
+            "test --package a",
+            "test --package=a",
+        ] {
+            assert_eq!(k("cargo", a), "r|cargo|test|package", "{a}");
+        }
+        assert_eq!(k("cargo", "run -- -p 80 --all"), "r|cargo|run");
+        assert_eq!(k("make", "-p all"), "r|make|all");
+        assert_eq!(estimate_key(None, "ninja", &[]), "?|ninja|");
     }
 
     #[test]
@@ -924,7 +1065,7 @@ mod tests {
         let (a, mut ra) = build(2, BuildState::Queued, 0, Some(GB));
         g.builds.insert(1, r);
         g.builds.insert(2, a);
-        assert!(!g.admit(0));
+        assert!(!g.admit(0, Instant::now()));
         assert!(ra.try_recv().unwrap().queued.is_some());
     }
 

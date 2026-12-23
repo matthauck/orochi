@@ -21,8 +21,12 @@ export function buildsChip(
     const est = b.estimate_bytes ? `, needs ~${gb(b.estimate_bytes)}` : '';
     return `${b.state === 'paused' ? 'paused' : 'waiting'}: ${b.command}${t ? ` (${t})` : ''}${est}`;
   };
+  const held: string[] = [];
+  if (s.reserved_memory_bytes) held.push(`${gb(s.reserved_memory_bytes)} reserved for running builds`);
+  if (s.keep_free_memory_bytes) held.push(`${gb(s.keep_free_memory_bytes)} always kept free`);
   const tip = [
     `${gb(s.available_memory_bytes)} of ${gb(s.total_memory_bytes)} free${s.pressure !== 'normal' ? `, pressure ${s.pressure}` : ''}.`,
+    ...(held.length ? [`Of that, ${held.join(' and ')}.`] : []),
     ...paused.map(line),
     ...waiting.map(line),
   ].join('\n');
