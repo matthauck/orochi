@@ -3,6 +3,7 @@
 
 pub mod agent_rules;
 mod agent_tasks;
+mod agent_tmp;
 pub mod api;
 mod archive;
 mod attachments;
@@ -289,6 +290,9 @@ fn spawn_maintenance(state: Arc<AppState>) {
                     "retention sweep removed attachments of archived tasks"
                 );
             }
+            state.prune_agent_tmp(orochi_core::now()).await;
+            let warn = u64::from(state.config().agent_tmp_warn_gb) * agent_tmp::GB;
+            state.nudge_large_agent_tmp(warn).await;
             if archived > 0 {
                 tracing::info!(archived, "retention sweep archived done tasks");
             }

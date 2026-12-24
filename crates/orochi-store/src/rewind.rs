@@ -18,6 +18,16 @@ fn point(hid: Option<String>, uuid: Option<String>) -> Option<ChainPoint> {
     }
 }
 
+/// A task whose conversation is, or came from, a harness session.
+#[derive(Debug, Clone)]
+pub struct HarnessSessionOwner {
+    pub harness_session_id: String,
+    pub task: TaskId,
+    pub parent: Option<TaskId>,
+    /// When the task was archived or deleted.
+    pub gone_at: Option<Timestamp>,
+}
+
 impl Store {
     /// Remember the newest point of a session's message chain.
     pub async fn set_session_chain(&self, id: &SessionId, p: &ChainPoint) -> Result<()> {
@@ -65,6 +75,35 @@ impl Store {
             Some(r) => point(r.try_get("fork_hid")?, r.try_get("fork_uuid")?),
             None => None,
         })
+    }
+
+    /// Every harness session id a task's sessions ran as or were forked from. A forked id appears
+    /// once per task using it.
+    pub async fn harness_session_owners(&self) -> Result<Vec<HarnessSessionOwner>> {
+        let rows = sqlx::query(
+            "SELECT u.hid AS hid, t.id AS task_id, t.parent_id AS parent_id,
+                    t.archived_at AS gone_at
+             FROM (SELECT harness_session_id AS hid, task_id FROM sessions
+                   UNION SELECT chain_hid, task_id FROM sessions
+                   UNION SELECT fork_hid, task_id FROM sessions
+                   UNION SELECT chain_hid, task_id FROM checkpoints) u
+             JOIN tasks t ON t.id = u.task_id
+             WHERE u.hid IS NOT NULL
+             UNION ALL
+             SELECT harness_session_id, task_id, NULL, deleted_at FROM deleted_task_sessions",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(HarnessSessionOwner {
+                    harness_session_id: r.try_get("hid")?,
+                    task: TaskId(r.try_get("task_id")?),
+                    parent: r.try_get::<Option<String>, _>("parent_id")?.map(TaskId),
+                    gone_at: parse_ts_opt(r.try_get("gone_at")?)?,
+                })
+            })
+            .collect()
     }
 
     /// Record where conversation and code stood before the user message `seq` (kept if one

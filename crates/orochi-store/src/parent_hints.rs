@@ -17,6 +17,18 @@ impl Store {
         Ok(())
     }
 
+    /// Keep `text` for `task`'s next message in place of any kept hint starting with `prefix`.
+    pub async fn replace_parent_hint(&self, task: &TaskId, prefix: &str, text: &str) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM parent_hints WHERE task_id = ?1 AND substr(text, 1, length(?2)) = ?2",
+        )
+        .bind(task.as_str())
+        .bind(prefix)
+        .execute(&self.pool)
+        .await?;
+        self.add_parent_hint(task, text).await
+    }
+
     /// Remove and return the hints kept for `task`, oldest first.
     pub async fn take_parent_hints(&self, task: &TaskId) -> Result<Vec<String>> {
         let rows = sqlx::query("DELETE FROM parent_hints WHERE task_id = ?1 RETURNING id, text")

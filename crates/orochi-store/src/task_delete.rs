@@ -4,8 +4,9 @@
 //! (`ON DELETE CASCADE`). The audit log, rule firings and usage rollups are history and are
 //! never touched. (The legacy `drafts` table is unused and left alone.)
 
+use crate::util::ts;
 use crate::{Result, Store};
-use orochi_core::TaskId;
+use orochi_core::{now, TaskId};
 use sqlx::Row;
 
 /// Row counts for one task.
@@ -46,6 +47,7 @@ impl Store {
     pub async fn delete_task_rows(&self, id: &TaskId) -> Result<TaskRowCounts> {
         let counts = self.count_task_rows(id).await?;
         let mut tx = self.pool.begin().await?;
+        remember_sessions(&mut tx, id).await?;
         sqlx::query("DELETE FROM tasks WHERE id = ?")
             .bind(id.as_str())
             .execute(&mut *tx)
@@ -53,4 +55,26 @@ impl Store {
         tx.commit().await?;
         Ok(counts)
     }
+}
+
+/// Keep the harness session ids of a task about to be deleted: the sweep of session temp
+/// directories still needs to know whose they were.
+pub(crate) async fn remember_sessions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task: &TaskId,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO deleted_task_sessions (harness_session_id, task_id, deleted_at)
+         SELECT u.hid, ?1, ?2
+         FROM (SELECT harness_session_id AS hid FROM sessions WHERE task_id = ?1
+               UNION SELECT chain_hid FROM sessions WHERE task_id = ?1
+               UNION SELECT fork_hid FROM sessions WHERE task_id = ?1
+               UNION SELECT chain_hid FROM checkpoints WHERE task_id = ?1) u
+         WHERE u.hid IS NOT NULL",
+    )
+    .bind(task.as_str())
+    .bind(ts(&now()))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

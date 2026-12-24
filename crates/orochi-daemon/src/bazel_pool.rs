@@ -272,7 +272,7 @@ pub(crate) fn remove_output_base(output_base: &Path) -> std::io::Result<()> {
 
 /// Bazel leaves read-only directories in output bases; let their owner delete inside them.
 /// Symlinks (into the workspace, among others) are not followed.
-fn make_writable(dir: &Path) {
+pub(crate) fn make_writable(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return;

@@ -150,14 +150,23 @@ impl Store {
 
     /// Delete a repo row (slots and tasks cascade; callers check for tasks first).
     pub async fn delete_repo(&self, id: &RepoId) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let tasks: Vec<String> = sqlx::query_scalar("SELECT id FROM tasks WHERE repo_id = ?")
+            .bind(id.as_str())
+            .fetch_all(&mut *tx)
+            .await?;
+        for t in tasks {
+            crate::task_delete::remember_sessions(&mut tx, &orochi_core::TaskId(t)).await?;
+        }
         let n = sqlx::query("DELETE FROM repos WHERE id = ?")
             .bind(id.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
         if n == 0 {
             return Err(StoreError::NotFound(format!("repo {id}")));
         }
+        tx.commit().await?;
         Ok(())
     }
 

@@ -16,6 +16,7 @@ export const NOTICE_LABELS: Record<Notice, string> = {
   stop_hook_blocked: 'A Stop hook of the repo asked the agent to continue',
   subtask_stopped: 'A subtask stopped: told the agent',
   subtask_shared: 'A subtask shared report items: told the agent',
+  temp_dir_large: 'Large temp directory: asked the agent to tidy it',
 };
 
 /** The label of a notice, or a generic one for a kind this client does not know yet. */
