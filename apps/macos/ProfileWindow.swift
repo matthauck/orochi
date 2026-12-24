@@ -427,7 +427,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         }
         add(notificationShim)
         let profiles = (app?.profiles ?? []).map { ["name": $0.name, "kind": $0.kind] }
-        var bridge: [String: Any] = ["app": "macos", "profile": name, "profiles": profiles]
+        var bridge: [String: Any] = ["app": "macos", "profile": name, "profiles": profiles, "pasteImages": true]
         if let font = app?.terminalFont { bridge["terminal"] = font }
         add("window.__orochiHost = \(jsLiteral(bridge));")
         // The token only lives in memory (WebKit persists localStorage to disk): a global the web
@@ -776,6 +776,12 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 app?.editProfiles()
             case "editConfig":
                 app?.editConfig()
+            case "pasteImages":
+                guard let id = d["id"] as? Int, let text = d["text"] as? String else { break }
+                let images = pastedImages(NSPasteboard.general, text: text)
+                webView.evaluateJavaScript(
+                    "window.__orochiPasteImages && window.__orochiPasteImages(\(id), \(jsLiteral(images)))",
+                    completionHandler: nil)
             default: break
             }
             return

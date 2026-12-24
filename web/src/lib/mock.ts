@@ -1005,7 +1005,11 @@ export function createMockApi(): Api {
       const settings = validateMockSettings(r);
       mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work', ...settings });
       versions[tid] = { '0': {}, live: {} };
-      push(tid, { type: 'user_message', text: r.prompt, queued: false });
+      const attachments = (r.attachments ?? []).map((aid) => {
+        const b = attachmentBlobs[aid];
+        return { id: aid, media_type: b?.type ?? '', size: b?.size ?? 0 };
+      });
+      push(tid, { type: 'user_message', text: r.prompt, queued: false, ...(attachments.length ? { attachments } : {}) });
       const cloning = repos.find((x) => x.id === r.repo_id)?.clone;
       if (cloning?.state === 'failed') throw new ApiError(400, 'bad_request', 'the repo clone failed; retry or remove it');
       if (cloning) {
@@ -1092,6 +1096,9 @@ export function createMockApi(): Api {
     },
     async uploadAttachment(tid, file, name) {
       get(tid);
+      return this.uploadNewAttachment(file, name);
+    },
+    async uploadNewAttachment(file, name) {
       if (!file.size) throw new ApiError(400, 'bad_request', 'empty attachment');
       if (file.size > 50 * 1024 * 1024) throw new ApiError(400, 'bad_request', 'attachment too large (max 50 MB for files)');
       const ref: AttachmentRef = { id: id('ATT'), media_type: file.type || 'application/octet-stream', size: file.size, ...(name ? { name } : {}) };

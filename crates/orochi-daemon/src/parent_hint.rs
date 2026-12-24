@@ -1,4 +1,5 @@
-//! A parent task's agent learns when a task grouped under it stops (ends a turn), so an agent
+//! A parent task's agent learns when a task grouped under it stops (ends a turn, or its agent
+//! dies or cannot start), so an agent
 //! that spawned subtasks need not poll `list_tasks`. The hint is one line, labelled as coming
 //! from orochi (`Notice::SubtaskStopped`):
 //!

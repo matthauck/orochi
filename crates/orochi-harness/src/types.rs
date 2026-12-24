@@ -44,6 +44,8 @@ pub struct SessionSpec {
     pub task_id: TaskId,
     /// Sent as the first user message right after spawn, if set.
     pub initial_prompt: Option<String>,
+    /// Files attached to `initial_prompt`.
+    pub initial_attachments: Vec<Attachment>,
     /// Passed verbatim to `--permission-mode` (`manual`, `acceptEdits`, `plan`, `auto`, ...).
     pub permission_mode: String,
     /// `--model` (alias or full name); `None` = claude's default.
@@ -119,6 +121,7 @@ impl SessionSpec {
             session_id,
             task_id,
             initial_prompt: None,
+            initial_attachments: Vec::new(),
             permission_mode: "manual".into(),
             model: None,
             effort: None,

@@ -11,6 +11,7 @@ import {
   isInlineImage,
   opensInBrowser,
   planAdd,
+  stripImageMarks,
 } from './attachments';
 
 const img = (type = 'image/png', size = 1000, name = 'a.png') => ({ type, size, name });
@@ -93,5 +94,13 @@ describe('misc', () => {
     expect(opensInBrowser('text/plain')).toBe(true);
     expect(opensInBrowser('text/html')).toBe(false);
     expect(opensInBrowser('image/svg+xml')).toBe(false);
+  });
+});
+
+describe('stripImageMarks', () => {
+  it('drops the marks of images in copied rich text', () => {
+    expect(stripImageMarks('a\uFFFCb\n\uFFFC')).toEqual({ text: 'ab\n', images: 2 });
+    expect(stripImageMarks('\uFFFC\n')).toEqual({ text: '', images: 1 });
+    expect(stripImageMarks(' \n')).toEqual({ text: ' \n', images: 0 });
   });
 });

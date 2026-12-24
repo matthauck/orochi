@@ -1666,8 +1666,8 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
          it can lag origin; compare against `origin/<default branch>` when freshness matters). \
          Read and run read-only commands in `wt/main/`; never edit there. Before any edit, file \
          change, branch or commit, call EnterWorktree (the user asks for a worktree for every \
-         change) and work only inside it. Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
-         root (Claude Code does not load them on entering) and follow them."
+         change) and work only inside it; the shell is in it from then on, so do not start commands \
+         with `cd` to it. Then read `CLAUDE.md` / `AGENTS.md` at the worktree root (Claude Code does not load them on entering) and follow them."
             .to_string()
     }
 }

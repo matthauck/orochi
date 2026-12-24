@@ -3690,6 +3690,7 @@ async fn create_task_validates_harness_and_tmux_availability() {
             repo_id: orochi_core::RepoId(rid.clone()),
             title: None,
             prompt: "x".into(),
+            attachments: Vec::new(),
             kind: None,
             pr_number: None,
             harness: Some("claude-tmux".into()),
@@ -4674,6 +4675,45 @@ async fn a_parent_task_gets_a_hint_when_a_subtask_stops() {
     );
 }
 
+/// A subtask whose agent dies in a turn never ends that turn: its waiting parent hears of it all
+/// the same, once.
+#[tokio::test]
+async fn a_waiting_parent_hears_when_a_subtasks_agent_dies() {
+    let waiting = vec![
+        HarnessEvent::AssistantText {
+            delta: "Spawned it.\norochi-status: waiting \u{2014} on the subtask\n".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Default::default(),
+        },
+    ];
+    let e = setup_with(FakeHarness::scripted(vec![waiting]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let parent = e.new_task(&rid, "parent").await;
+    let parent = parent["id"].as_str().unwrap().to_string();
+    e.wait_turns(&parent, 1).await;
+    // Held open; the parent's own turn (on the hint) then ends by itself.
+    e.fake.script(vec![vec![]]);
+    let child = e.new_task(&rid, "child").await;
+    let child = child["id"].as_str().unwrap().to_string();
+    wait_for("the child to run", || async {
+        e.fake.sent().iter().any(|s| s == "child")
+    })
+    .await;
+    patch_task(&e, &child, json!({"parent_id": parent})).await;
+    e.fake.emit(HarnessEvent::Exited { code: Some(1) });
+    e.wait_turns(&parent, 2).await;
+    let users = transcript_users(&e, &parent).await;
+    let hints: Vec<_> = users
+        .iter()
+        .filter(|u| u["notice"] == "subtask_stopped")
+        .collect();
+    assert_eq!(hints.len(), 1, "{users:?}");
+    assert!(hints[0]["text"].as_str().unwrap().contains(&child));
+}
+
 /// A subtask whose turn ends with a background job still running has not stopped: the job wakes
 /// it again, and only the end of that later turn hints the parent.
 #[tokio::test]
@@ -4993,6 +5033,7 @@ async fn bypass_permissions_needs_config_opt_in() {
             repo_id: orochi_core::RepoId(rid),
             title: None,
             prompt: "x".into(),
+            attachments: Vec::new(),
             kind: None,
             pr_number: None,
             harness: None,
@@ -6800,6 +6841,55 @@ async fn file_attachments_are_named_served_safely_and_sent_by_path() {
         .path
         .starts_with(e.state.info.data_dir.join("attachments").join(&tid)));
     assert_eq!(std::fs::read(&f.path).unwrap(), pdf);
+}
+
+#[tokio::test]
+async fn a_new_task_starts_with_its_attachments() {
+    let e = setup_with(FakeHarness::scripted(vec![working_turn()]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let png = vec![0x89, b'P', b'N', b'G'];
+    let r = e
+        .http
+        .post(format!("{}/api/attachments?name=shot.png", e.base))
+        .bearer_auth(TOKEN)
+        .header("content-type", "image/png")
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let att: Value = r.json().await.unwrap();
+    let id = att["id"].as_str().unwrap().to_string();
+    let create = |ids: Value| {
+        let (e, rid) = (&e, rid.clone());
+        async move {
+            let body = json!({"repo_id": rid, "prompt": "look", "attachments": ids});
+            e.post("/api/tasks", body).await
+        }
+    };
+    // An unknown id creates nothing.
+    let (st, _) = create(json!([id, "01NOPE"])).await;
+    assert_eq!(st, 400);
+    assert_eq!(e.get("/api/tasks").await.1, json!([]));
+
+    let (st, t) = create(json!([id])).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the first message", || async {
+        !e.fake.sent_attachments().is_empty()
+    })
+    .await;
+    let sent = e.fake.sent_attachments();
+    assert_eq!(sent[0].len(), 1);
+    assert_eq!(sent[0][0].media_type, "image/png");
+    assert_eq!(std::fs::read(&sent[0][0].path).unwrap(), png);
+    let users = transcript_users(&e, &tid).await;
+    assert_eq!(users[0]["attachments"], json!([att]));
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/attachments/{id}")).await;
+    assert_eq!(st, 200);
+    // Taken: not there for another task.
+    assert_eq!(create(json!([id])).await.0, 400);
 }
 
 #[tokio::test]

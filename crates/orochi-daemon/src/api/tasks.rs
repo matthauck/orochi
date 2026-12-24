@@ -55,6 +55,9 @@ struct CreateReq {
     repo_id: String,
     title: Option<String>,
     prompt: String,
+    /// Ids from `POST /api/attachments`.
+    #[serde(default)]
+    attachments: Vec<String>,
     kind: Option<TaskKind>,
     harness: Option<String>,
     permission_mode: Option<String>,
@@ -78,6 +81,7 @@ pub async fn create(
             repo_id: RepoId(req.repo_id),
             title: req.title,
             prompt: req.prompt,
+            attachments: req.attachments,
             kind: req.kind,
             pr_number: None,
             harness: req.harness,
@@ -264,14 +268,36 @@ pub async fn upload_attachment(
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<orochi_core::AttachmentRef>> {
-    let ct = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
     Ok(Json(
-        s.save_attachment(&TaskId(id), ct, q.name.as_deref(), &body)
+        s.save_attachment(
+            &TaskId(id),
+            content_type(&headers),
+            q.name.as_deref(),
+            &body,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/attachments?name=<file name>`: a file for a task that does not exist yet
+/// (`attachments` of `POST /api/tasks`).
+pub async fn upload_new_attachment(
+    State(s): State<Arc<AppState>>,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<orochi_core::AttachmentRef>> {
+    Ok(Json(
+        s.save_new_attachment(content_type(&headers), q.name.as_deref(), &body)
             .await?,
     ))
+}
+
+fn content_type(headers: &axum::http::HeaderMap) -> &str {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
 }
 
 /// `GET /api/tasks/:id/attachments/:att_id`: the stored bytes with their content type.

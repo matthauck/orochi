@@ -11,7 +11,7 @@ use crate::state::AppState;
 use orochi_core::{AttachmentRef, TaskId};
 use orochi_harness::{is_inline_image, Attachment};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Largest accepted inline image (they travel base64 in the message).
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -224,6 +224,94 @@ impl AppState {
         bytes: &[u8],
     ) -> ApiResult<AttachmentRef> {
         self.store.get_task(task_id).await?;
+        Self::store_upload(&self.attachment_dir(task_id), content_type, name, bytes).await
+    }
+
+    /// Where uploads for tasks that do not exist yet wait (task ids never start with `_`).
+    fn new_attachment_dir(&self) -> PathBuf {
+        self.info.data_dir.join("attachments").join("_new")
+    }
+
+    /// Store an uploaded file for a task about to be created ([`crate::CreateTask`]).
+    pub async fn save_new_attachment(
+        &self,
+        content_type: &str,
+        name: Option<&str>,
+        bytes: &[u8],
+    ) -> ApiResult<AttachmentRef> {
+        Self::store_upload(&self.new_attachment_dir(), content_type, name, bytes).await
+    }
+
+    /// `400` unless every one of `ids` waits in [`Self::new_attachment_dir`].
+    pub(crate) async fn check_new_attachments(&self, ids: &[String]) -> ApiResult<()> {
+        for id in ids {
+            Self::find_in(&self.new_attachment_dir(), id)
+                .await
+                .map_err(|_| ApiError::BadRequest(format!("unknown attachment {id:?}")))?;
+        }
+        Ok(())
+    }
+
+    /// Move waiting uploads to the task they were made for. One that cannot be moved is left out.
+    pub(crate) async fn adopt_new_attachments(
+        &self,
+        task_id: &TaskId,
+        ids: &[String],
+    ) -> Vec<AttachmentRef> {
+        let (from, to) = (self.new_attachment_dir(), self.attachment_dir(task_id));
+        let mut refs = Vec::with_capacity(ids.len());
+        for id in ids {
+            let moved = async {
+                let (r, _) = Self::find_in(&from, id).await?;
+                tokio::fs::create_dir_all(&to)
+                    .await
+                    .map_err(ApiError::internal)?;
+                for name in [id.clone(), format!("{id}.json")] {
+                    tokio::fs::rename(from.join(&name), to.join(&name))
+                        .await
+                        .map_err(ApiError::internal)?;
+                }
+                Ok::<_, ApiError>(r)
+            };
+            match moved.await {
+                Ok(r) => refs.push(r),
+                Err(e) => {
+                    tracing::warn!(%task_id, %id, error = %e, "attaching a file to a new task failed")
+                }
+            }
+        }
+        refs
+    }
+
+    /// Hourly: remove uploads whose task was not created within a day.
+    pub async fn prune_new_attachments(&self) {
+        let Ok(mut entries) = tokio::fs::read_dir(self.new_attachment_dir()).await else {
+            return;
+        };
+        while let Ok(Some(e)) = entries.next_entry().await {
+            let old = e.metadata().await.is_ok_and(|m| {
+                m.modified()
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 86_400))
+            });
+            if !old {
+                continue;
+            }
+            let r = match e.file_type().await {
+                Ok(t) if t.is_dir() => tokio::fs::remove_dir_all(e.path()).await,
+                _ => tokio::fs::remove_file(e.path()).await,
+            };
+            if let Err(err) = r {
+                tracing::warn!(path = %e.path().display(), error = %err, "removing an unused upload failed");
+            }
+        }
+    }
+
+    async fn store_upload(
+        dir: &Path,
+        content_type: &str,
+        name: Option<&str>,
+        bytes: &[u8],
+    ) -> ApiResult<AttachmentRef> {
         let name = name.and_then(sanitize_name);
         let media_type = resolve_media_type(content_type, name.as_deref());
         if bytes.is_empty() {
@@ -246,7 +334,6 @@ impl AppState {
             )));
         }
         let id = ulid::Ulid::generate().to_string();
-        let dir = self.attachment_dir(task_id);
         let file = name
             .clone()
             .unwrap_or_else(|| default_file_name(&media_type));
@@ -280,11 +367,14 @@ impl AppState {
         task_id: &TaskId,
         id: &str,
     ) -> ApiResult<(AttachmentRef, PathBuf)> {
+        Self::find_in(&self.attachment_dir(task_id), id).await
+    }
+
+    async fn find_in(dir: &Path, id: &str) -> ApiResult<(AttachmentRef, PathBuf)> {
         let not_found = || ApiError::NotFound("attachment not found".into());
         if !valid_id(id) {
             return Err(not_found());
         }
-        let dir = self.attachment_dir(task_id);
         if let Ok(raw) = tokio::fs::read(dir.join(format!("{id}.json"))).await {
             let meta: Meta = serde_json::from_slice(&raw).map_err(|_| not_found())?;
             // The stored name came from `sanitize_name`/`default_file_name`; re-check anyway.

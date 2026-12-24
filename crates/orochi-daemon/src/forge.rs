@@ -2014,6 +2014,7 @@ impl AppState {
             repo_id,
             title: Some(title),
             prompt: first,
+            attachments: Vec::new(),
             kind: Some(kind),
             pr_number: Some(key.number),
             harness: None,

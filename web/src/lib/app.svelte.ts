@@ -1446,6 +1446,11 @@ export async function answerQuestion(permissionId: string, answers: Record<strin
 }
 
 /** Upload one file for a message; null (with an error toast) when it fails. */
+/** A file for a task about to be created (`createTask`'s `attachments`). */
+export async function uploadNewAttachment(file: Blob, name?: string): Promise<AttachmentRef | null> {
+  return (await guard(api.uploadNewAttachment(file, name))) ?? null;
+}
+
 export async function uploadAttachment(taskId: string, file: Blob, name?: string): Promise<AttachmentRef | null> {
   return (await guard(api.uploadAttachment(taskId, file, name))) ?? null;
 }
@@ -1935,8 +1940,9 @@ export const cancelDelete = () => (ui.confirmDelete = null);
 export async function createTask(
   repoId: string, prompt: string, title?: string,
   settings: Partial<Record<SettingField, string>> = {},
+  attachments: string[] = [],
 ) {
-  const t = await guard(api.createTask({ repo_id: repoId, prompt, title: title || undefined, kind: 'work', ...settings }));
+  const t = await guard(api.createTask({ repo_id: repoId, prompt, title: title || undefined, kind: 'work', ...settings, ...(attachments.length ? { attachments } : {}) }));
   if (t) {
     store.tasks[t.id] = t;
     setListMode('tasks');

@@ -283,6 +283,7 @@ fn spawn_maintenance(state: Arc<AppState>) {
             if branches > 0 {
                 tracing::info!(branches, "retention sweep deleted stale local branches");
             }
+            state.prune_new_attachments().await;
             let att = state.prune_archived_attachments().await;
             if att > 0 {
                 tracing::info!(
