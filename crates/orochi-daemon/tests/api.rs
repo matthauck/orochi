@@ -3690,6 +3690,7 @@ async fn create_task_validates_harness_and_tmux_availability() {
             repo_id: orochi_core::RepoId(rid.clone()),
             title: None,
             prompt: "x".into(),
+            attachments: Vec::new(),
             kind: None,
             pr_number: None,
             harness: Some("claude-tmux".into()),
@@ -5032,6 +5033,7 @@ async fn bypass_permissions_needs_config_opt_in() {
             repo_id: orochi_core::RepoId(rid),
             title: None,
             prompt: "x".into(),
+            attachments: Vec::new(),
             kind: None,
             pr_number: None,
             harness: None,
@@ -6839,6 +6841,55 @@ async fn file_attachments_are_named_served_safely_and_sent_by_path() {
         .path
         .starts_with(e.state.info.data_dir.join("attachments").join(&tid)));
     assert_eq!(std::fs::read(&f.path).unwrap(), pdf);
+}
+
+#[tokio::test]
+async fn a_new_task_starts_with_its_attachments() {
+    let e = setup_with(FakeHarness::scripted(vec![working_turn()]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let png = vec![0x89, b'P', b'N', b'G'];
+    let r = e
+        .http
+        .post(format!("{}/api/attachments?name=shot.png", e.base))
+        .bearer_auth(TOKEN)
+        .header("content-type", "image/png")
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let att: Value = r.json().await.unwrap();
+    let id = att["id"].as_str().unwrap().to_string();
+    let create = |ids: Value| {
+        let (e, rid) = (&e, rid.clone());
+        async move {
+            let body = json!({"repo_id": rid, "prompt": "look", "attachments": ids});
+            e.post("/api/tasks", body).await
+        }
+    };
+    // An unknown id creates nothing.
+    let (st, _) = create(json!([id, "01NOPE"])).await;
+    assert_eq!(st, 400);
+    assert_eq!(e.get("/api/tasks").await.1, json!([]));
+
+    let (st, t) = create(json!([id])).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the first message", || async {
+        !e.fake.sent_attachments().is_empty()
+    })
+    .await;
+    let sent = e.fake.sent_attachments();
+    assert_eq!(sent[0].len(), 1);
+    assert_eq!(sent[0][0].media_type, "image/png");
+    assert_eq!(std::fs::read(&sent[0][0].path).unwrap(), png);
+    let users = transcript_users(&e, &tid).await;
+    assert_eq!(users[0]["attachments"], json!([att]));
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/attachments/{id}")).await;
+    assert_eq!(st, 200);
+    // Taken: not there for another task.
+    assert_eq!(create(json!([id])).await.0, 400);
 }
 
 #[tokio::test]

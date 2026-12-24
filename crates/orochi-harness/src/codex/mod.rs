@@ -362,7 +362,9 @@ impl CodexAdapter {
             return Err(e);
         }
         if let Some(p) = spec.initial_prompt {
-            session.send(UserMessage::text(p)).await?;
+            session
+                .send(UserMessage::text(p).with_attachments(spec.initial_attachments))
+                .await?;
         }
         Ok(Box::new(session))
     }

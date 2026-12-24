@@ -284,7 +284,7 @@ impl FakeHarness {
             rx: Some(rx),
         };
         if let Some(p) = spec.initial_prompt {
-            s.push_turn_with(&p, Vec::new());
+            s.push_turn_with(&p, spec.initial_attachments);
         }
         Box::new(s)
     }

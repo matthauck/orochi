@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { fitVisualViewport } from '../lib/viewport';
-  import { addRepo, completionsForRepo, createTask, removeRepo, setFollowUpStatus, store, ui } from '../lib/app.svelte';
+  import { addRepo, completionsForRepo, createTask, removeRepo, setFollowUpStatus, store, ui, uploadNewAttachment } from '../lib/app.svelte';
+  import PendingFilesList from './PendingFilesList.svelte';
   import SlashComplete from './SlashComplete.svelte';
+  import { insertAtCaret, PendingFiles } from '../lib/pendingFiles.svelte';
   import { cloneText } from '../lib/repoclone';
   import TrustNote from './TrustNote.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
@@ -121,10 +123,39 @@
     else if (isPageKey(e.key)) { e.preventDefault(); const k = pageRows(qInput?.parentElement?.nextElementSibling, '.item'); sel = Math.max(0, Math.min(n - 1, sel + (e.key === 'PageDown' ? k : -k))); }
     else if (e.key === 'Enter') { e.preventDefault(); void pick(sel); }
   }
+  // Files for the first message: paste, drop or pick; uploaded on create.
+  const files = new PendingFiles();
+  onDestroy(() => files.clear());
+  let picker: HTMLInputElement | undefined = $state();
+  let dragging = $state(false);
+  function onPaste(e: ClipboardEvent) {
+    const left = files.paste(e);
+    if (left?.changed && pInput) insertAtCaret(pInput, left.text);
+  }
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  function onDragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragging = true;
+  }
+  function onDrop(e: DragEvent) {
+    dragging = false;
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    files.add(Array.from(e.dataTransfer?.files ?? []));
+  }
+  function onPick() {
+    files.add(Array.from(picker?.files ?? []));
+    if (picker) picker.value = '';
+    pInput?.focus();
+  }
   async function submit() {
     if (!repoId || !prompt.trim() || busy) return;
     busy = true;
-    const t = await createTask(repoId, prompt.trim(), title.trim(), createFields({ permission_mode: mode, model, effort }));
+    const batch = [...files.items];
+    // A failed upload toasts why; the dialog stays as it is.
+    const uploaded = await files.upload(batch, (f) => uploadNewAttachment(f, f.name || undefined));
+    const t = uploaded && (await createTask(repoId, prompt.trim(), title.trim(), createFields({ permission_mode: mode, model, effort }), batch.map((p) => p.ref!.id)));
     busy = false;
     if (t) {
       // Started from a report follow-up: that follow-up is done now.
@@ -186,9 +217,10 @@
       <div class="top"><span class="scope">New task · {repo?.full_name ?? repo?.name}</span><span class="sp"></span><button class="ghost close-x" onclick={close} aria-label="Close">✕</button></div>
       <div class="form" role="presentation" onkeydown={promptKey}>
         <input type="text" bind:value={title} placeholder="Title (optional, derived from the prompt)" />
-        <div class="pwrap">
+        <div class="pwrap" class:dragging role="presentation" ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop}>
           <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} placement="auto" />
-          <textarea bind:this={pInput} bind:value={prompt} rows="7" placeholder="What should the agent do?"></textarea>
+          <textarea bind:this={pInput} bind:value={prompt} rows="7" placeholder="What should the agent do?" onpaste={onPaste}></textarea>
+          <PendingFilesList {files} disabled={busy} />
         </div>
         <div class="opts">
           <label>Mode
@@ -238,6 +270,8 @@
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
         <div class="row end">
           <span class="hint"><kbd>esc</kbd> back{#if vendors.length > 1} · <kbd>⌃.</kbd> vendor{/if} · <kbd>⌃enter</kbd> create</span>
+          <input bind:this={picker} type="file" multiple hidden onchange={onPick} />
+          <button type="button" disabled={busy} title="Attach files (or paste / drop them onto the prompt)" onclick={() => picker?.click()}>Attach</button>
           <button onclick={close}>Cancel</button>
           <button class="primary" disabled={!prompt.trim() || busy} onclick={submit}>{busy ? 'Creating…' : 'Create task'}</button>
         </div>
@@ -275,6 +309,7 @@
   .form { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
   .pwrap { position: relative; display: flex; flex-direction: column; }
   textarea { resize: vertical; min-height: 120px; }
+  .pwrap.dragging textarea { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
   .hint { flex: 1; color: var(--fg-faint); font-size: var(--fs-xs); }
   .row.end { margin-top: 0; }
   .opts { display: flex; gap: 8px; flex-wrap: wrap; }

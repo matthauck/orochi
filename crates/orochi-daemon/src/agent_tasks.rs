@@ -105,6 +105,7 @@ impl AppState {
                 repo_id: repo.id.clone(),
                 title: req.title,
                 prompt,
+                attachments: Vec::new(),
                 kind: Some(TaskKind::Work),
                 pr_number: None,
                 harness: None,

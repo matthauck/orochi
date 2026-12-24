@@ -249,6 +249,8 @@ export interface Api {
     permission_mode?: string;
     model?: string;
     effort?: string;
+    /** Ids from `uploadNewAttachment`. */
+    attachments?: string[];
   }): Promise<TaskView>;
   getTask(id: string): Promise<TaskView>;
   /** `null` clears a field back to the configured default. */
@@ -267,6 +269,8 @@ export interface Api {
   ): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   /** Upload one file (raw bytes, `Content-Type` = the blob's type, `name` as a query param); the id goes into `sendMessage`. */
   uploadAttachment(id: string, file: Blob, name?: string): Promise<AttachmentRef>;
+  /** The same for a task that does not exist yet; the id goes into `createTask`. */
+  uploadNewAttachment(file: Blob, name?: string): Promise<AttachmentRef>;
   /** The stored bytes of an attachment (fetched with the auth header; shown through a blob URL). */
   fetchAttachment(id: string, attId: string): Promise<Blob>;
   completions(id: string): Promise<Completions>;
@@ -597,6 +601,8 @@ export function createHttpApi(): Api {
       }),
     uploadAttachment: (id, file, name) =>
       reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments${name ? `?name=${encodeURIComponent(name)}` : ''}`, file).then((r) => r.json()),
+    uploadNewAttachment: (file, name) =>
+      reqRaw<AttachmentRef>('POST', `/api/attachments${name ? `?name=${encodeURIComponent(name)}` : ''}`, file).then((r) => r.json()),
     fetchAttachment: (id, attId) => reqRaw('GET', `/api/tasks/${id}/attachments/${encodeURIComponent(attId)}`).then((r) => r.blob()),
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),

@@ -5,7 +5,9 @@ export interface HostProfile { name: string; kind: ProfileKind }
 /** The user's own terminal font, read by the app on the machine it runs on (the Mac app: Ghostty's config).
  *  Colors stay orochi's. */
 export interface HostTerminal { fontFamily: string[]; fontSize?: number }
-export interface Host { app: 'macos' | 'ios'; profile: string; profiles: HostProfile[]; terminal?: HostTerminal }
+export interface Host { app: 'macos' | 'ios'; profile: string; profiles: HostProfile[]; terminal?: HostTerminal;
+  /** It answers `pasteImages` messages. */
+  pasteImages?: true }
 
 /** Validate the bridge's `terminal`, keeping what is well formed; undefined when nothing is. */
 export function parseTerminal(raw: unknown): HostTerminal | undefined {
@@ -40,7 +42,7 @@ export function parseHost(raw: unknown): Host | null {
       profiles.push({ name, kind });
     }
     const terminal = parseTerminal(r.terminal);
-    return { app: r.app, profile: r.profile, profiles, ...(terminal ? { terminal } : {}) };
+    return { app: r.app, profile: r.profile, profiles, ...(terminal ? { terminal } : {}), ...(r.pasteImages === true ? { pasteImages: true as const } : {}) };
   } catch {
     return null;
   }
@@ -66,7 +68,7 @@ export const hostTerminal = (): HostTerminal | null => host?.terminal ?? null;
 /** All profiles the host knows (empty without the bridge). */
 export const hostProfiles = (): HostProfile[] => host?.profiles ?? [];
 
-function post(msg: { type: 'openProfile'; name: string } | { type: 'editProfiles' } | { type: 'editConfig' }) {
+function post(msg: { type: 'openProfile'; name: string } | { type: 'editProfiles' } | { type: 'editConfig' } | { type: 'pasteImages'; id: number; text: string }) {
   try {
     const w = window as unknown as { webkit?: { messageHandlers?: { orochiHost?: { postMessage?: (m: unknown) => void } } } };
     w.webkit?.messageHandlers?.orochiHost?.postMessage?.(msg);
@@ -95,4 +97,43 @@ export function profileCommands(h: Host | null = host) {
       ? [{ id: 'config.edit', title: 'Edit config…', category: 'Config', run: () => editConfig() }]
       : []),
   ];
+}
+
+/** The images of a host's `pasteImages` answer (`[{name, type, data: base64}]`); malformed ones are dropped. */
+export function parsePastedImages(raw: unknown): File[] {
+  if (!Array.isArray(raw)) return [];
+  const out: File[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r || typeof r.name !== 'string' || typeof r.type !== 'string' || !r.type.startsWith('image/') || typeof r.data !== 'string') continue;
+    try {
+      out.push(new File([Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))], r.name, { type: r.type }));
+    } catch {
+      /* not base64 */
+    }
+  }
+  return out;
+}
+
+let pasteId = 0;
+/**
+ * The images in the rich text just pasted, which only the Mac app can read off the clipboard; none
+ * without it. `text` is the plain text of the paste: the app answers only when that is what the
+ * clipboard holds.
+ */
+export function richPasteImages(text: string, h: Host | null = host): Promise<File[]> {
+  if (!h?.pasteImages) return Promise.resolve([]);
+  const w = window as unknown as { __orochiPasteImages?: (id: number, images: unknown) => void };
+  const id = ++pasteId;
+  return new Promise((resolve) => {
+    const done = (files: File[]) => {
+      clearTimeout(timer);
+      if (pasteId === id) delete w.__orochiPasteImages;
+      resolve(files);
+    };
+    const timer = setTimeout(() => done([]), 5000);
+    w.__orochiPasteImages = (got, images) => {
+      if (got === id) done(parsePastedImages(images));
+    };
+    post({ type: 'pasteImages', id, text });
+  });
 }

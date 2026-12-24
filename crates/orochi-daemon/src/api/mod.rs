@@ -269,6 +269,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(tasks::steer_queued_message),
         )
         .route(
+            "/api/attachments",
+            post(tasks::upload_new_attachment).layer(axum::extract::DefaultBodyLimit::max(
+                crate::attachments::MAX_ATTACHMENT_BYTES + 1024,
+            )),
+        )
+        .route(
             "/api/tasks/{id}/attachments",
             post(tasks::upload_attachment).layer(axum::extract::DefaultBodyLimit::max(
                 crate::attachments::MAX_ATTACHMENT_BYTES + 1024,

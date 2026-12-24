@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { editConfig, editProfiles, hostApp, openProfile, parseHost, parseTerminal, profileCommands, terminalFont } from './host';
+import { editConfig, editProfiles, hostApp, openProfile, parseHost, parseTerminal, profileCommands, richPasteImages, terminalFont } from './host';
 
 const good = { app: 'macos', profile: 'devbox', profiles: [{ name: 'local', kind: 'local' }, { name: 'devbox', kind: 'ssh' }, { name: 'ci', kind: 'url' }] };
 
@@ -80,5 +80,29 @@ describe('postMessage', () => {
 describe('hostApp', () => {
   it('is null without the bridge', () => {
     expect(hostApp()).toBeNull();
+  });
+});
+
+describe('richPasteImages', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const mac = { app: 'macos', profile: 'local', profiles: [], pasteImages: true } as const;
+
+  it('gets the images from the Mac app', async () => {
+    const win: Record<string, unknown> = {};
+    const postMessage = vi.fn((m: { id: number }) => {
+      const reply = win.__orochiPasteImages as (id: number, v: unknown) => void;
+      reply(m.id + 1, []);
+      reply(m.id, [{ name: 'a.png', type: 'image/png', data: btoa('png') }, { name: 'x', type: 'text/html', data: '' }, { name: 'b.png', type: 'image/png', data: '*' }]);
+    });
+    vi.stubGlobal('window', Object.assign(win, { webkit: { messageHandlers: { orochiHost: { postMessage } } } }));
+    const got = await richPasteImages('\uFFFC', { ...mac, profiles: [] });
+    expect(got.map((f) => [f.name, f.type, f.size])).toEqual([['a.png', 'image/png', 3]]);
+    expect(postMessage).toHaveBeenCalledWith({ type: 'pasteImages', id: expect.any(Number), text: '\uFFFC' });
+    expect(win.__orochiPasteImages).toBeUndefined();
+  });
+
+  it('has none without an app that can', async () => {
+    expect(await richPasteImages('\uFFFC', null)).toEqual([]);
+    expect(await richPasteImages('\uFFFC', { app: 'macos', profile: 'local', profiles: [] })).toEqual([]);
   });
 });

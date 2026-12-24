@@ -16,6 +16,8 @@ pub struct CreateTask {
     pub repo_id: RepoId,
     pub title: Option<String>,
     pub prompt: String,
+    /// Files for the first message: ids from [`AppState::save_new_attachment`].
+    pub attachments: Vec<String>,
     pub kind: Option<TaskKind>,
     /// Link the task to a PR of the repo and check out its head (M3).
     pub pr_number: Option<u64>,
@@ -171,6 +173,7 @@ impl AppState {
             }
         }
         let settings = self.validate_task_settings(&req.settings)?;
+        self.check_new_attachments(&req.attachments).await?;
         let given = req.title.filter(|t| !t.trim().is_empty());
         let named = given.is_some();
         let title = given.unwrap_or_else(|| derive_title(&req.prompt));
@@ -185,6 +188,7 @@ impl AppState {
         new.model = settings.model;
         new.effort = settings.effort;
         let task = self.store.create_task(&new).await?;
+        let attachments = self.adopt_new_attachments(&task.id, &req.attachments).await;
         if !named {
             self.auto_title(&task, &req.prompt);
         }
@@ -209,7 +213,7 @@ impl AppState {
                 queued: false,
                 withdrawn: false,
                 steered: false,
-                attachments: vec![],
+                attachments,
                 pasted: vec![],
                 notice: None,
                 from_task: None,

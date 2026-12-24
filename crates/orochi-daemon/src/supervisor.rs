@@ -359,6 +359,10 @@ impl AppState {
             p.push_str(extra);
         }
         spec.initial_prompt = initial_prompt.clone();
+        if initial_prompt.is_some() {
+            // The first message is transcript seq 1.
+            spec.initial_attachments = self.held_attachments(&task.id, &[1]).await;
+        }
         // Attached files are referenced by path; let the agent read them without asking.
         let att_dir = self.attachment_dir(&task.id);
         match tokio::fs::create_dir_all(&att_dir).await {

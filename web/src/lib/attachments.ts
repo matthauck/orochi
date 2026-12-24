@@ -108,3 +108,12 @@ export function opensInBrowser(mediaType: string): boolean {
   const m = mediaType.toLowerCase();
   return isInlineImage(m) || m === 'application/pdf' || m === 'text/plain';
 }
+
+/** Drop the marks (U+FFFC) macOS puts in plain text where the copied rich text had an image. */
+export function stripImageMarks(text: string): { text: string; images: number } {
+  const images = text.split('\uFFFC').length - 1;
+  if (!images) return { text, images };
+  // Text that was only images leaves nothing, not blank lines.
+  const rest = text.replaceAll('\uFFFC', '');
+  return { text: rest.trim() ? rest : '', images };
+}

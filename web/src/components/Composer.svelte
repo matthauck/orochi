@@ -5,12 +5,14 @@
   import { orochiSlash, withOrochiSlash } from '../lib/slash';
   import { can, capsOf } from '../lib/capabilities';
   import { attachToDraft, shellCommand } from '../lib/shell';
-  import { attachmentCountLabel, canSendMessage, fileBadge, fileItems, formatBytes, isInlineImage, planAdd } from '../lib/attachments';
+  import { attachmentCountLabel, canSendMessage } from '../lib/attachments';
+  import { insertAtCaret, PendingFiles } from '../lib/pendingFiles.svelte';
   import { appendRestored, queuedOf } from '../lib/interrupt';
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
   import { splitCommentRefs } from '../lib/comments';
   import { inOpenFence } from '../lib/lineedit';
   import { clockTime } from '../lib/format';
+  import PendingFilesList from './PendingFilesList.svelte';
   import SlashComplete from './SlashComplete.svelte';
   import EmojiComplete from './EmojiComplete.svelte';
   import CommentChip from './CommentChip.svelte';
@@ -134,9 +136,7 @@
   // `/skill` autocomplete: SlashComplete listens to the textarea (and takes Esc first while open).
   const loadCompletions = () => completionsFor(task.id).then((c) => withOrochiSlash(c, capsOf(task, ui.options)));
 
-  /** `url` (a preview blob URL) only for inline images; other files show as a chip. */
-  type Pending = { key: number; file: File; url?: string; ref?: AttachmentRef };
-  let pending: Pending[] = $state([]);
+  const files = new PendingFiles();
   const queuedMsgs = $derived(queuedOf(store.transcripts[task.id]));
   const queuedCount = $derived(queuedMsgs.length);
   const multiline = $derived(text.includes('\n'));
@@ -144,37 +144,12 @@
   // A mobile client cannot run `!` shell commands: the text goes to the agent as typed.
   const shellOf = (t: string) => (ui.whoami.scope === 'mobile' ? null : shellCommand(t));
   const shellCmd = $derived(shellOf(text));
-  const canSend = $derived(shellCmd !== null ? !!shellCmd && !sending : canSendMessage(text, pending.length, sending));
+  const canSend = $derived(shellCmd !== null ? !!shellCmd && !sending : canSendMessage(text, files.items.length, sending));
 
   // ---- attachments (paste / drop / pick): images inline, any other file by path. Uploaded when the message is sent; a ref is kept after
   // a successful upload so a retry after a failed send does not upload again.
-  let attachError = $state('');
   let dragging = $state(false);
   let dragDepth = 0;
-  let nextKey = 1;
-  let errTimer: ReturnType<typeof setTimeout> | undefined;
-  function showAttachError(msg: string | null) {
-    clearTimeout(errTimer);
-    attachError = msg ?? '';
-    if (msg) errTimer = setTimeout(() => (attachError = ''), 8000);
-  }
-  function addFiles(files: File[], note?: string) {
-    if (!files.length && !note) return;
-    const r = planAdd(pending.length, files);
-    showAttachError([note, r.error].filter(Boolean).join('; ') || null);
-    for (const file of r.accepted) pending.push({ key: nextKey++, file, url: isInlineImage(file.type) ? URL.createObjectURL(file) : undefined });
-  }
-  function removePending(key: number) {
-    const i = pending.findIndex((p) => p.key === key);
-    if (i < 0) return;
-    if (pending[i].url) URL.revokeObjectURL(pending[i].url!);
-    pending.splice(i, 1);
-    showAttachError(null);
-  }
-  function clearPending() {
-    for (const p of pending) if (p.url) URL.revokeObjectURL(p.url);
-    pending = [];
-  }
   // Pending files belong to the task they were pasted in. Each `task_updated` replaces the `task`
   // object (and reruns this effect), so compare ids: only a switch to another task clears them.
   let pendingFor = untrack(() => task.id);
@@ -183,21 +158,19 @@
     if (id === pendingFor) return;
     pendingFor = id;
     untrack(() => {
-      clearPending();
-      showAttachError(null);
+      files.clear();
     });
   });
   function onPaste(e: ClipboardEvent) {
-    // File items become attachments; a large text paste collapses into a placeholder; smaller
-    // text paste keeps its default behaviour.
-    const files = fileItems<File>(e.clipboardData?.items);
-    if (files.length) {
-      e.preventDefault();
-      addFiles(files);
+    // Files become attachments; a large text paste collapses into a placeholder; smaller text
+    // keeps its default behaviour.
+    const left = files.paste(e);
+    if (!left || !el) return;
+    const pasted = left.text.replace(/\r\n?/g, '\n');
+    if (!shouldCollapse(pasted)) {
+      if (left.changed) insertAtCaret(el, pasted);
       return;
     }
-    const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
-    if (!el || !shouldCollapse(pasted)) return;
     e.preventDefault();
     const n = nextPasteId(text, pastes);
     pastes[n] = pasted;
@@ -226,11 +199,11 @@
     dragging = false;
     if (!hasFiles(e)) return;
     e.preventDefault();
-    addFiles(Array.from(e.dataTransfer?.files ?? []));
+    files.add(Array.from(e.dataTransfer?.files ?? []));
   }
   let picker: HTMLInputElement | undefined = $state();
   function onPick() {
-    addFiles(Array.from(picker?.files ?? []));
+    files.add(Array.from(picker?.files ?? []));
     if (picker) picker.value = '';
     el?.focus();
   }
@@ -243,7 +216,7 @@
   async function send(steer = false, atReset = false) {
     if (!canSend) return;
     // `/rewind`, `/fork`: orochi's own commands, never sent to the agent.
-    const ownCmd = shellCmd === null && pending.length === 0 && !atReset ? orochiSlash(text) : null;
+    const ownCmd = shellCmd === null && files.items.length === 0 && !atReset ? orochiSlash(text) : null;
     // Unsupported by this task's backend: it goes to the agent as plain text.
     const own = ownCmd && can(task, ownCmd === 'task.rewind' ? 'rewind' : 'fork', ui.options) ? ownCmd : null;
     if (own) {
@@ -262,7 +235,7 @@
     const { text: full, spans } = expandPastesWithSpans(msg, sentPastes);
     const id = task.id;
     const shell = atReset ? null : shellOf(full);
-    const batch = shell !== null ? [] : [...pending];
+    const batch = shell !== null ? [] : [...files.items];
     let ok = false;
     // The box empties now, not when the daemon answers: typing on meanwhile (or switching tasks,
     // which saves the draft) must not keep or lose text. A failed send gives the text back.
@@ -272,15 +245,8 @@
     try {
       let failed = shell !== null;
       if (shell !== null) ok = await runShell(task.id, shell);
-      for (const p of batch) {
-        if (p.ref) continue;
-        const ref = await uploadAttachment(task.id, p.file, p.file.name || undefined);
-        if (!ref) {
-          failed = true; // uploadAttachment toasted the reason; everything stays in the box
-          break;
-        }
-        p.ref = ref;
-      }
+      // `uploadAttachment` toasts the reason of a failure; everything stays in the box.
+      if (!(await files.upload(batch, (f) => uploadAttachment(id, f, f.name || undefined)))) failed = true;
       if (!failed) {
         ok = await sendMessage(task.id, full, steer && running && !atReset, batch.map((p) => p.ref as AttachmentRef), spans, atReset);
       }
@@ -300,10 +266,7 @@
       return;
     }
     lastSent[id] = full;
-    const sent = new Set(batch.map((p) => p.key));
-    for (const p of pending) if (sent.has(p.key) && p.url) URL.revokeObjectURL(p.url);
-    pending = pending.filter((p) => !sent.has(p.key));
-    showAttachError(null);
+    files.remove(batch.map((p) => p.key));
     if (alive) el?.focus();
   }
   function autosize() {
@@ -349,7 +312,7 @@
       // While the agent works, plain enter writes to it right away (steer, like a comment's send now);
       // ⌘/ctrl-enter holds the message until the turn ends. In an empty box enter steers every queued message.
       const queue = e.metaKey || e.ctrlKey;
-      if (!queue && running && queuedCount && !text.trim() && !pending.length) void steerAllQueued(task.id);
+      if (!queue && running && queuedCount && !text.trim() && !files.items.length) void steerAllQueued(task.id);
       else void send(!queue);
     } else if (e.key === 'ArrowUp' && !text && queuedOf(store.transcripts[task.id]).length) {
       // pull the latest still-queued message back for editing (it has not been delivered yet)
@@ -390,25 +353,7 @@
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
     onclick={(e) => { if (e.target === e.currentTarget) el?.focus(); }}>
     {#if dragging}<div class="dropHint" aria-hidden="true">Drop files to attach</div>{/if}
-    {#if pending.length}
-      <ul class="thumbs" aria-label="Attached files">
-        {#each pending as p (p.key)}
-          {#if p.url}
-            <li class="thumb" class:uploaded={!!p.ref}>
-              <button type="button" class="view" onclick={() => p.url && (ui.imageView = { src: p.url, alt: p.file.name || 'Pasted image', name: p.file.name || undefined })} title="View full size"><img src={p.url} alt={p.file.name || 'Pasted image'} /></button>
-              <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'image'}`} title="Remove">x</button>
-            </li>
-          {:else}
-            <li class="thumb fileChip" class:uploaded={!!p.ref} title={`${p.file.name} (${p.file.type || 'unknown type'}, ${formatBytes(p.file.size)}). The agent reads it from disk.`}>
-              <span class="badge" aria-hidden="true">{fileBadge(p.file.name, p.file.type)}</span>
-              <span class="fmeta"><span class="fname">{p.file.name || 'file'}</span><span class="fsize">{formatBytes(p.file.size)}</span></span>
-              <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'file'}`} title="Remove">x</button>
-            </li>
-          {/if}
-        {/each}
-      </ul>
-    {/if}
-    {#if attachError}<div class="attachErr" role="alert">{attachError}</div>{/if}
+    <PendingFilesList files={files} disabled={sending} />
     <textarea
       bind:this={el}
       bind:value={text}
@@ -490,23 +435,10 @@
   .card { position: relative; }
   .card.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev)); }
   .dropHint { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; border-radius: 14px; font-size: var(--fs-sm); color: var(--accent); background: color-mix(in srgb, var(--bg-elev) 70%, transparent); border: 2px dashed var(--accent); }
-  .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 10px 12px 0; list-style: none; }
-  .thumb { position: relative; width: 64px; height: 64px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); }
-  .thumb .view { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: zoom-in; }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
-  .thumb .rm { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 11px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
-  .thumb .rm:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
-  .thumb .rm:disabled { opacity: 0.5; cursor: default; }
-  .fileChip { width: auto; max-width: 220px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 6px; }
-  .fileChip .badge { flex: none; min-width: 32px; height: 30px; padding: 0 4px; display: grid; place-items: center; border-radius: calc(var(--r) - 2px); background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev)); color: var(--accent); font-size: 10px; font-weight: 600; letter-spacing: 0.03em; }
-  .fmeta { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-  .fname { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .fsize { font-size: var(--fs-xs); color: var(--fg-faint); }
   .attach { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid transparent; background: transparent; color: var(--fg-dim); cursor: pointer; }
   .attach svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   .attach:not(:disabled):hover { color: var(--fg); border-color: var(--border); }
   .attach:disabled { opacity: 0.5; cursor: default; }
-  .attachErr { margin: 8px 12px 0; padding: 4px 8px; font-size: var(--fs-xs); color: var(--err); background: var(--err-soft); border-radius: var(--r); }
   .steer {
     height: 30px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm);
     border: 1px solid var(--border); background: var(--bg-sunk); color: var(--fg-dim);
@@ -587,7 +519,6 @@
     textarea { font-size: 16px; }
     .attach, .send { width: 44px; height: 44px; }
     .steer { height: 44px; }
-    .thumb .rm { width: 28px; height: 28px; top: -10px; right: -10px; }
     .takeback, .steerq { height: 32px; padding: 0 12px; }
     .hint { display: none; }
     .bar { justify-content: flex-end; }
