@@ -17,6 +17,7 @@ mod pr;
 mod report;
 mod repos;
 mod rewind;
+pub use rewind::HarnessSessionOwner;
 mod rules;
 mod sessions;
 mod shell;

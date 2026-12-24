@@ -6855,6 +6855,111 @@ async fn attachments_of_long_archived_tasks_are_pruned() {
     assert_eq!(e.state.prune_archived_attachments().await, 0);
 }
 
+/// Give `tid`'s session a Claude-style id and a temp directory with a file of `size` bytes.
+async fn session_tmp(e: &Env, tid: &str, sid: &str, size: usize) -> PathBuf {
+    let root = e.state.info.data_dir.join("claude-tmp");
+    *e.state.agent_tmp_root.lock().unwrap() = Some(root.clone());
+    let id = TaskId(tid.to_string());
+    let s = e.store.latest_session_for_task(&id).await.unwrap().unwrap();
+    e.store.set_harness_session_id(&s.id, sid).await.unwrap();
+    let dir = root.join("-proj").join(sid);
+    std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+    std::fs::write(dir.join("scratchpad/big"), vec![1u8; size]).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn session_temp_dirs_of_archived_tasks_are_pruned() {
+    let (e, tid) = running_task(FakeHarness::scripted(vec![working_turn()])).await;
+    let id = TaskId(tid.clone());
+    let dir = session_tmp(&e, &tid, "aaaaaaaa-0000-4000-8000-000000000001", 10).await;
+    // A session orochi does not know is never touched.
+    let foreign = dir.with_file_name("cccccccc-0000-4000-8000-000000000003");
+    std::fs::create_dir(&foreign).unwrap();
+    // The directory was just written, so the sweeps run "days from now".
+    let sweep = |days: i64| {
+        e.state
+            .prune_agent_tmp(orochi_core::now() + chrono::Duration::days(days))
+    };
+    let archive = |days: Option<i64>| {
+        let (e, id) = (&e, &id);
+        async move {
+            let at = Some(days.map(|d| orochi_core::now() + chrono::Duration::days(d)));
+            let patch = orochi_store::TaskPatch {
+                done_at: at,
+                archived_at: at,
+                ..Default::default()
+            };
+            e.store.update_task(id, &patch).await.unwrap();
+        }
+    };
+    // Not archived: kept, however old.
+    assert_eq!(sweep(100).await, 0);
+    // Archived within the retention (3 days).
+    archive(Some(0)).await;
+    assert_eq!(sweep(2).await, 0);
+    // Archived long ago, but the directory changed within it.
+    archive(Some(-10)).await;
+    assert_eq!(sweep(2).await, 0);
+    // Unarchived again.
+    archive(None).await;
+    assert_eq!(sweep(100).await, 0);
+    assert!(dir.join("scratchpad/big").exists());
+    archive(Some(0)).await;
+    assert_eq!(sweep(4).await, 1);
+    assert!(!dir.exists() && foreign.exists());
+
+    // A deleted task's directory goes after the same time, not at once.
+    let dir = session_tmp(&e, &tid, "aaaaaaaa-0000-4000-8000-000000000001", 10).await;
+    e.state.delete_task(&id, false).await.unwrap();
+    assert_eq!(sweep(2).await, 0);
+    assert!(dir.exists());
+    assert_eq!(sweep(4).await, 1);
+    assert!(!dir.exists() && foreign.exists());
+}
+
+#[tokio::test]
+async fn an_agent_is_asked_to_tidy_a_large_temp_dir() {
+    // An empty script holds the turn open: the agent is at work.
+    let (e, tid) = running_task(FakeHarness::scripted(vec![vec![]])).await;
+    let sid = "aaaaaaaa-0000-4000-8000-000000000001";
+    let asked = || async {
+        transcript_users(&e, &tid)
+            .await
+            .iter()
+            .filter(|u| u["notice"] == "temp_dir_large")
+            .count()
+    };
+    let dir = session_tmp(&e, &tid, sid, 100_000).await;
+    e.state.nudge_large_agent_tmp(0).await;
+    e.state.nudge_large_agent_tmp(1_000_000).await;
+    assert_eq!(asked().await, 0);
+    e.state.nudge_large_agent_tmp(50_000).await;
+    assert_eq!(asked().await, 1);
+    let last = e.fake.sent().last().unwrap().clone();
+    assert!(last.contains(dir.to_str().unwrap()), "{last}");
+    // Not again until it doubled.
+    e.state.nudge_large_agent_tmp(50_000).await;
+    assert_eq!(asked().await, 1);
+    // At rest, the request waits for the next message instead of starting a turn.
+    e.fake.emit(HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: Default::default(),
+    });
+    wait_for("the turn to end", || async {
+        e.task(&tid).await["agent_state"] != "running"
+    })
+    .await;
+    session_tmp(&e, &tid, sid, 300_000).await;
+    e.state.nudge_large_agent_tmp(50_000).await;
+    assert_eq!(asked().await, 1);
+    // A second one replaces it.
+    session_tmp(&e, &tid, sid, 900_000).await;
+    e.state.nudge_large_agent_tmp(50_000).await;
+    assert_eq!(e.state.parent_hints_for_test(&TaskId(tid.clone())).await, 1);
+    assert!(dir.exists());
+}
+
 #[tokio::test]
 async fn pasted_spans_are_kept_normalized_and_text_is_sent_whole() {
     let fake = FakeHarness::scripted(vec![working_turn()]);

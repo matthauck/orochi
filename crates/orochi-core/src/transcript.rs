@@ -91,6 +91,8 @@ pub enum Notice {
     SubtaskStopped,
     /// A task grouped under this one shared report items with it (docs/report.md).
     SubtaskShared,
+    /// The session's temp directory grew large: the agent is asked to tidy it.
+    TempDirLarge,
 }
 
 impl Notice {
@@ -104,6 +106,7 @@ impl Notice {
             Notice::StopHookBlocked => "A Stop hook of the repo asked the agent to continue",
             Notice::SubtaskStopped => "A subtask stopped: told the agent",
             Notice::SubtaskShared => "A subtask shared report items: told the agent",
+            Notice::TempDirLarge => "Large temp directory: asked the agent to tidy it",
             Notice::RestartStoppedWork => {
                 "orochi restarted: told the agent which subagents / background jobs it stopped"
             }

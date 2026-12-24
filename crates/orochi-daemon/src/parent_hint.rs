@@ -111,6 +111,8 @@ impl AppState {
         };
         let notice = if hints.iter().all(|h| h.contains(SHARED_MARK)) {
             Notice::SubtaskShared
+        } else if hints.iter().all(|h| h.starts_with(crate::agent_tmp::MARK)) {
+            Notice::TempDirLarge
         } else {
             Notice::SubtaskStopped
         };

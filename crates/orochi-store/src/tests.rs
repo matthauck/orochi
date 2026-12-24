@@ -2209,3 +2209,42 @@ async fn parent_hints_survive_a_reopen_and_go_with_the_task() {
     s.delete_task_rows(&other.id).await.unwrap();
     assert_eq!(s.count_parent_hints(&other.id).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn session_owners_outlive_their_task_and_repo() {
+    let (s, repo) = setup().await;
+    let source = mk_task(&s, &repo, "source").await;
+    let fork = mk_task(&s, &repo, "fork").await;
+    let a = s.create_session(&source.id, "claude").await.unwrap();
+    s.set_harness_session_id(&a.id, "h-a").await.unwrap();
+    let b = s.create_session(&fork.id, "claude").await.unwrap();
+    let from = orochi_core::ChainPoint {
+        harness_session_id: "h-a".into(),
+        message_uuid: "m".into(),
+    };
+    s.set_session_fork(&b.id, &from).await.unwrap();
+    s.set_harness_session_id(&b.id, "h-b").await.unwrap();
+    let owners = || async {
+        let mut v: Vec<_> = s
+            .harness_session_owners()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|o| (o.harness_session_id, o.task, o.gone_at.is_some()))
+            .collect();
+        v.sort_by_key(|o| (o.0.clone(), o.1 == fork.id));
+        v
+    };
+    let want = |source_gone, fork_gone| {
+        vec![
+            ("h-a".to_string(), source.id.clone(), source_gone),
+            ("h-a".to_string(), fork.id.clone(), fork_gone),
+            ("h-b".to_string(), fork.id.clone(), fork_gone),
+        ]
+    };
+    assert_eq!(owners().await, want(false, false));
+    s.delete_task_rows(&source.id).await.unwrap();
+    assert_eq!(owners().await, want(true, false));
+    s.delete_repo(&repo.id).await.unwrap();
+    assert_eq!(owners().await, want(true, true));
+}

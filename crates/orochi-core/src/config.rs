@@ -85,6 +85,12 @@ pub struct Config {
     /// Days to keep a task's attached files after it is archived (0 = until the task is
     /// deleted). Unarchived tasks keep their transcript; only the files go.
     pub attachment_retention_days: u32,
+    /// Days to keep a Claude session's temp directory (`/tmp/claude-<uid>/<project>/<session>`:
+    /// its scratchpad and job output) after its task is archived (0 = never remove it).
+    pub agent_tmp_retention_days: u32,
+    /// Ask a running agent to tidy its session temp directory once it is larger than this many
+    /// GB (0 = never ask). orochi deletes nothing of a task that is not archived.
+    pub agent_tmp_warn_gb: u32,
     /// Auto-archive tasks this many days after they were marked done (0 = off, the default).
     /// Archiving is reversible; orochi never auto-deletes.
     pub archive_done_after_days: u32,
@@ -574,6 +580,8 @@ impl Default for Config {
             auto_background_secs: 300,
             snapshot_retention_days: 7,
             attachment_retention_days: 30,
+            agent_tmp_retention_days: 3,
+            agent_tmp_warn_gb: 10,
             archive_done_after_days: 0,
             prune_stale_branches: true,
             forge_event_retention_days: 30,

@@ -607,7 +607,7 @@ export interface KeyStatus {
 }
 
 /** What a message orochi wrote to the agent itself is about (`user_message.notice`). */
-export type Notice = 'restart_pending' | 'restart_cancelled' | 'restarted' | 'restart_stopped_work' | 'status_line_missing' | 'stop_hook_blocked' | 'subtask_stopped' | 'subtask_shared';
+export type Notice = 'restart_pending' | 'restart_cancelled' | 'restarted' | 'restart_stopped_work' | 'status_line_missing' | 'stop_hook_blocked' | 'subtask_stopped' | 'subtask_shared' | 'temp_dir_large';
 
 /** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
 export interface DrainStatus {

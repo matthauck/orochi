@@ -223,6 +223,11 @@ pub struct AppState {
     /// When each task's agent process was last restarted after failing to start
     /// ([`crate::supervisor`], `START_RETRY_EVERY`).
     pub(crate) start_retries: Mutex<HashMap<orochi_core::TaskId, std::time::Instant>>,
+    /// Where session temp directories are, in place of Claude Code's own root (tests;
+    /// [`crate::agent_tmp`]).
+    pub agent_tmp_root: Mutex<Option<PathBuf>>,
+    /// Size of a task's session temp directory when its agent was last asked to tidy it.
+    pub(crate) agent_tmp_asked: Mutex<HashMap<orochi_core::TaskId, u64>>,
     /// `claude update` bookkeeping ([`crate::claude_update`]).
     pub(crate) claude_update: crate::claude_update::UpdateState,
     /// Side jobs may run the real `claude` CLI (updates, auto titles): only the real daemon
@@ -297,6 +302,8 @@ impl AppState {
                 ci_reported: Mutex::new(Default::default()),
                 overage_consent: Mutex::new(Default::default()),
                 recovering: watch::channel(false).0,
+                agent_tmp_root: Mutex::new(None),
+                agent_tmp_asked: Mutex::new(HashMap::new()),
                 start_retries: Mutex::new(HashMap::new()),
                 claude_update: Default::default(),
                 claude_side_jobs: AtomicBool::new(false),
