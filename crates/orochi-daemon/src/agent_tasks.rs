@@ -148,13 +148,18 @@ impl AppState {
             "parent_id": req.child.then_some(&caller.id),
             "peer_name": orochi_core::peer_name(&repo.name, &id),
             "message": format!(
-                "Started task {:?} ({}){}{}. It runs on its own and reports to the user, not to \
-                 you. You can send it a message with message_task; it does not report back \
-                 unless it chooses to message you.",
+                "Started task {:?} ({}){}{}. It runs on its own and reports to the user. You can \
+                 send it a message with message_task. {}",
                 view.task.title,
                 id.as_str(),
                 elsewhere,
-                if req.child { ", grouped under your task" } else { "" }
+                if req.child { ", grouped under your task" } else { "" },
+                if req.child {
+                    "orochi tells you when it stops: end your turn with status `waiting` if you \
+                     have more to do then, and its stop starts your next turn."
+                } else {
+                    "It is not grouped under your task, so you are not told when it stops."
+                }
             ),
         }))
     }

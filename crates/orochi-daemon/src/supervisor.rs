@@ -749,6 +749,7 @@ impl AppState {
             .await;
             self.set_agent_state(session_id, task_id, AgentState::Errored)
                 .await;
+            tokio::spawn(self.clone().hint_parent_of_stop(task_id.clone()));
         }
     }
 
@@ -1884,6 +1885,8 @@ impl AppState {
                     // The turn died unfinished: show it as an error (badge + inbox), not idle.
                     self.set_agent_state(&s.id, &task.id, AgentState::Errored)
                         .await;
+                    // Sent once recovery is over (`send_message` waits for it).
+                    tokio::spawn(self.clone().hint_parent_of_stop(task.id.clone()));
                 }
             } else {
                 // Idle at shutdown with messages held back (drain): deliver them after the
@@ -3674,8 +3677,9 @@ impl Runner {
 
     /// The process ended before it got going, with a transient error: send the turn again in
     /// a new process after `START_RETRY_DELAY`, once per `START_RETRY_EVERY`. Otherwise (or
-    /// with no turn to repeat) the error shows as usual. One card either way.
-    async fn failed_to_start(&mut self, message: String) {
+    /// with no turn to repeat) the error shows as usual. One card either way. Returns whether it
+    /// tries again.
+    async fn failed_to_start(&mut self, message: String) -> bool {
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         let retry = self.last_turn.take().filter(|_| {
             let mut m = lock(&self.state.start_retries);
@@ -3695,7 +3699,7 @@ impl Runner {
             self.state
                 .set_agent_state(&sid, &tid, AgentState::Errored)
                 .await;
-            return;
+            return false;
         };
         tracing::info!(task = %tid, error = %message, "agent failed to start; trying again");
         self.state
@@ -3714,6 +3718,7 @@ impl Runner {
             tokio::time::sleep(START_RETRY_DELAY).await;
             state.retry_turn(tid, sid, text, attachments).await;
         });
+        true
     }
 
     /// Process is gone: clean up registry, permissions and (if unexpected) state.
@@ -3744,6 +3749,8 @@ impl Runner {
                 .await;
         }
         let mode = *lock(&self.handle.exit_mode);
+        // A turn that ended normally told the parent task already; one cut off here did not.
+        let cut_off = self.handle.running();
         // The process is gone, and with it everything it was running. Except on a daemon
         // shutdown: the persisted state keeps those entries `running` so the next start's
         // `recover` can tell the agent what the restart killed.
@@ -3776,8 +3783,9 @@ impl Runner {
                     .await;
             }
             None => {
+                let mut retrying = false;
                 if let Some(message) = self.start_error.take() {
-                    self.failed_to_start(message).await;
+                    retrying = self.failed_to_start(message).await;
                 } else if self.exit_reported {
                     // The error just shown is the exit; the task stays errored.
                 } else {
@@ -3796,6 +3804,10 @@ impl Runner {
                     self.state
                         .set_agent_state(&sid, &tid, AgentState::Stopped)
                         .await;
+                }
+                // Not while it is being started again: it goes on then.
+                if cut_off && !retrying {
+                    tokio::spawn(self.state.clone().hint_parent_of_stop(tid));
                 }
             }
         }
