@@ -218,7 +218,7 @@ pub struct ProfileSpec<'a> {
     pub writable: &'a [PathBuf],
     /// Commands may use the network.
     pub network: bool,
-    /// The profile stands in for `danger-full-access`: everything writable, network on.
+    /// The profile stands in for `danger-full-access`: everything writable.
     pub full_access: bool,
     /// List only paths that exist (Linux): Codex's bubblewrap sandbox masks a missing
     /// read-only path by mounting an empty file at its first missing component, which fails
@@ -230,8 +230,8 @@ pub struct ProfileSpec<'a> {
 
 /// `{default_permissions, permissions}` for [`PROFILE_NAME`]: the `:workspace` profile (writes
 /// inside the cwd and the temp dirs, reads anywhere, no network) or, with
-/// [`ProfileSpec::full_access`], write access everywhere with the network on; either way
-/// with the protected paths carved out. Paths that do not exist are listed too unless
+/// [`ProfileSpec::full_access`], write access everywhere; either way with the protected paths
+/// carved out, and the network on only with [`ProfileSpec::network`]. Paths that do not exist are listed too unless
 /// [`ProfileSpec::existing_only`]: the sandbox then stops the agent creating them (a missing
 /// `.orochi/`).
 pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
@@ -268,13 +268,11 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
         }
     }
     let mut profile = Map::new();
-    if spec.full_access {
-        profile.insert("network".into(), json!({"enabled": true}));
-    } else {
+    if !spec.full_access {
         profile.insert("extends".into(), json!(":workspace"));
-        if spec.network {
-            profile.insert("network".into(), json!({"enabled": true}));
-        }
+    }
+    if spec.network {
+        profile.insert("network".into(), json!({"enabled": true}));
     }
     profile.insert("filesystem".into(), Value::Object(fs));
     let mut cfg = Map::new();
@@ -616,15 +614,19 @@ mod tests {
 
     #[test]
     fn full_access_profile_is_everything_writable() {
-        let cfg = permission_profile_config(&ProfileSpec {
-            read_only: &pats(&["/r/.orochi/**"]),
+        let rd = pats(&["/r/.orochi/**"]);
+        let spec = |network| ProfileSpec {
+            read_only: &rd,
             deny: &[],
             readable: &[],
             writable: &[],
-            network: false,
+            network,
             full_access: true,
             existing_only: false,
-        });
+        };
+        let off = permission_profile_config(&spec(false));
+        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+        let cfg = permission_profile_config(&spec(true));
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert!(prof.get("extends").is_none());
         assert_eq!(prof["filesystem"][":root"], "write");
