@@ -238,7 +238,12 @@ pub async fn mint_code(
         ));
     }
     let code = crate::auth::random_token();
-    s.client_sessions.mint_code(&code, &client, Scope::Full);
+    if !s
+        .client_sessions
+        .mint_code(&code, &client, Scope::Full, caller.session_id())
+    {
+        return Err(ApiError::Unauthorized("missing or invalid token".into()));
+    }
     s.audit("login_code_minted", None, json!({"client": client}))
         .await;
     Ok((
@@ -263,13 +268,12 @@ pub async fn login(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: LoginReq = super::parse_body(&body)?;
-    let Some((client, scope)) = s.client_sessions.redeem_code(req.code.trim()) else {
+    let token = crate::auth::random_token();
+    let Some(info) = s.client_sessions.redeem_code(req.code.trim(), &token) else {
         return Err(ApiError::Unauthorized(
             "invalid, used or expired login code".into(),
         ));
     };
-    let token = crate::auth::random_token();
-    let info = s.client_sessions.mint(&token, &client, scope);
     s.audit(
         "client_session_minted",
         None,

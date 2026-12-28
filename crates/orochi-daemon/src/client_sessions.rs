@@ -126,13 +126,72 @@ struct PendingCode {
     client: String,
     scope: Scope,
     expires: Instant,
+    /// The session that asked for it (`None`: the Local socket). The code dies with it.
+    issuer: Option<String>,
 }
 
-/// The in-memory registry, keyed by SHA-256 (hex) of the token.
-pub struct ClientSessions {
-    map: Mutex<HashMap<String, Entry>>,
+/// Sessions and pending codes share one lock, so revoking a session and redeeming a code it
+/// issued cannot interleave.
+#[derive(Default)]
+struct Registry {
+    /// Keyed by SHA-256 (hex) of the token.
+    map: HashMap<String, Entry>,
     /// Pending one-time login codes (SHA-256 of the code -> what it will mint).
-    codes: Mutex<HashMap<String, PendingCode>>,
+    codes: HashMap<String, PendingCode>,
+}
+
+impl Registry {
+    /// Remove the sessions under `keys`, with every code they issued; returns their ids.
+    fn remove_sessions(&mut self, keys: &[String]) -> Vec<String> {
+        let ids: Vec<String> = keys
+            .iter()
+            .filter_map(|k| self.map.remove(k))
+            .map(|e| e.info.id)
+            .collect();
+        self.codes
+            .retain(|_, c| c.issuer.as_ref().is_none_or(|i| !ids.contains(i)));
+        ids
+    }
+
+    /// Add a session for `token`, first dropping the client's oldest ones past
+    /// [`MAX_PER_CLIENT`]; returns it and the dropped ids.
+    fn insert(&mut self, token: &str, client: &str, scope: Scope) -> (SessionInfo, Vec<String>) {
+        let now = chrono::Utc::now();
+        let info = SessionInfo {
+            id: ulid::Ulid::generate().to_string(),
+            client: client.to_string(),
+            scope,
+            created_at: now,
+            last_seen_at: now,
+        };
+        let mut mine: Vec<(Timestamp, String, String)> = self
+            .map
+            .iter()
+            .filter(|(_, e)| e.info.client == client)
+            .map(|(k, e)| (e.info.created_at, e.info.id.clone(), k.clone()))
+            .collect();
+        // Oldest first (ULIDs break ties within the same instant).
+        mine.sort();
+        let excess = (mine.len() + 1).saturating_sub(MAX_PER_CLIENT);
+        let keys: Vec<String> = mine.into_iter().take(excess).map(|(.., k)| k).collect();
+        let dropped = self.remove_sessions(&keys);
+        self.map.insert(
+            hash(token),
+            Entry {
+                info: info.clone(),
+                last_touch: Instant::now(),
+            },
+        );
+        (info, dropped)
+    }
+
+    fn has_session(&self, id: &str) -> bool {
+        self.map.values().any(|e| e.info.id == id)
+    }
+}
+
+pub struct ClientSessions {
+    inner: Mutex<Registry>,
     revoked: broadcast::Sender<String>,
 }
 
@@ -159,8 +218,7 @@ pub fn valid_client_name(s: &str) -> bool {
 impl ClientSessions {
     pub fn new() -> Self {
         ClientSessions {
-            map: Mutex::new(HashMap::new()),
-            codes: Mutex::new(HashMap::new()),
+            inner: Mutex::new(Registry::default()),
             revoked: broadcast::channel(64).0,
         }
     }
@@ -168,54 +226,15 @@ impl ClientSessions {
     /// Register a session for `token` (the caller generates it). Returns its info; drops the
     /// client's oldest session when it already has [`MAX_PER_CLIENT`].
     pub fn mint(&self, token: &str, client: &str, scope: Scope) -> SessionInfo {
-        let now = chrono::Utc::now();
-        let info = SessionInfo {
-            id: ulid::Ulid::generate().to_string(),
-            client: client.to_string(),
-            scope,
-            created_at: now,
-            last_seen_at: now,
-        };
-        let mut dropped = Vec::new();
-        {
-            let mut map = lock(&self.map);
-            let mut mine: Vec<(String, String, Timestamp, String)> = map
-                .iter()
-                .filter(|(_, e)| e.info.client == client)
-                .map(|(k, e)| {
-                    (
-                        k.clone(),
-                        e.info.id.clone(),
-                        e.info.created_at,
-                        e.info.id.clone(),
-                    )
-                })
-                .collect();
-            if mine.len() >= MAX_PER_CLIENT {
-                // Oldest first (ULIDs break ties within the same instant).
-                mine.sort_by(|a, b| a.2.cmp(&b.2).then(a.3.cmp(&b.3)));
-                let n = mine.len() + 1 - MAX_PER_CLIENT;
-                dropped = mine
-                    .into_iter()
-                    .take(n)
-                    .map(|(k, id, ..)| (k, id))
-                    .collect();
-            }
-            for (k, _) in &dropped {
-                map.remove(k);
-            }
-            map.insert(
-                hash(token),
-                Entry {
-                    info: info.clone(),
-                    last_touch: Instant::now(),
-                },
-            );
-        }
-        for (_, id) in dropped {
+        let (info, dropped) = lock(&self.inner).insert(token, client, scope);
+        self.announce_revoked(dropped);
+        info
+    }
+
+    fn announce_revoked(&self, ids: Vec<String>) {
+        for id in ids {
             let _ = self.revoked.send(id);
         }
-        info
     }
 
     /// Resolve a presented token to its caller, refreshing `last_seen_at` (at most once a minute).
@@ -224,8 +243,8 @@ impl ClientSessions {
     }
 
     fn resolve_at(&self, token: &str, now: Instant) -> Option<Caller> {
-        let mut map = lock(&self.map);
-        let e = map.get_mut(&hash(token))?;
+        let mut inner = lock(&self.inner);
+        let e = inner.map.get_mut(&hash(token))?;
         if now.saturating_duration_since(e.last_touch) >= TOUCH_EVERY {
             e.last_touch = now;
             e.info.last_seen_at = chrono::Utc::now();
@@ -241,62 +260,76 @@ impl ClientSessions {
 
     /// All sessions, newest first.
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut v: Vec<SessionInfo> = lock(&self.map).values().map(|e| e.info.clone()).collect();
+        let mut v: Vec<SessionInfo> = lock(&self.inner)
+            .map
+            .values()
+            .map(|e| e.info.clone())
+            .collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
         v
     }
 
     pub fn exists(&self, id: &str) -> bool {
-        lock(&self.map).values().any(|e| e.info.id == id)
+        lock(&self.inner).has_session(id)
     }
 
-    /// Revoke one session by id; true if it existed.
+    /// Revoke one session by id, with the login codes it issued; true if it existed.
     pub fn revoke_id(&self, id: &str) -> bool {
-        let removed = {
-            let mut map = lock(&self.map);
-            let key = map
+        let ids = {
+            let mut inner = lock(&self.inner);
+            let keys: Vec<String> = inner
+                .map
                 .iter()
-                .find(|(_, e)| e.info.id == id)
-                .map(|(k, _)| k.clone());
-            key.and_then(|k| map.remove(&k))
+                .filter(|(_, e)| e.info.id == id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            inner.remove_sessions(&keys)
         };
-        match removed {
-            Some(e) => {
-                let _ = self.revoked.send(e.info.id);
-                true
-            }
-            None => false,
-        }
+        let found = !ids.is_empty();
+        self.announce_revoked(ids);
+        found
     }
 
-    /// Revoke every session of `client`; returns how many.
+    /// Revoke every session of `client`; returns how many. Pending login codes those sessions
+    /// issued, or that would sign `client` in again, go too.
     pub fn revoke_client(&self, client: &str) -> usize {
-        let ids: Vec<String> = {
-            let mut map = lock(&self.map);
-            let keys: Vec<String> = map
+        let ids = {
+            let mut inner = lock(&self.inner);
+            inner.codes.retain(|_, c| c.client != client);
+            let keys: Vec<String> = inner
+                .map
                 .iter()
                 .filter(|(_, e)| e.info.client == client)
                 .map(|(k, _)| k.clone())
                 .collect();
-            keys.into_iter()
-                .filter_map(|k| map.remove(&k))
-                .map(|e| e.info.id)
-                .collect()
+            inner.remove_sessions(&keys)
         };
-        for id in &ids {
-            let _ = self.revoked.send(id.clone());
-        }
-        ids.len()
+        let n = ids.len();
+        self.announce_revoked(ids);
+        n
     }
 
     /// Register a one-time login code (the caller generates it) that [`Self::redeem_code`]
     /// turns into a session for `client` with `scope`, once, within [`LOGIN_CODE_TTL`].
-    pub fn mint_code(&self, code: &str, client: &str, scope: Scope) {
-        self.mint_code_at(code, client, scope, Instant::now());
+    /// `issuer` is the session asking (`None`: the Local socket); false, and nothing is
+    /// registered, when that session is gone.
+    pub fn mint_code(&self, code: &str, client: &str, scope: Scope, issuer: Option<&str>) -> bool {
+        self.mint_code_at(code, client, scope, issuer, Instant::now())
     }
 
-    fn mint_code_at(&self, code: &str, client: &str, scope: Scope, now: Instant) {
-        let mut codes = lock(&self.codes);
+    fn mint_code_at(
+        &self,
+        code: &str,
+        client: &str,
+        scope: Scope,
+        issuer: Option<&str>,
+        now: Instant,
+    ) -> bool {
+        let mut inner = lock(&self.inner);
+        if issuer.is_some_and(|id| !inner.has_session(id)) {
+            return false;
+        }
+        let codes = &mut inner.codes;
         codes.retain(|_, c| c.expires > now);
         if codes.len() >= MAX_CODES {
             if let Some(oldest) = codes
@@ -313,19 +346,29 @@ impl ClientSessions {
                 client: client.to_string(),
                 scope,
                 expires: now + LOGIN_CODE_TTL,
+                issuer: issuer.map(str::to_string),
             },
         );
+        true
     }
 
-    /// Consume a login code: its client name and scope, or `None` when unknown, already used
-    /// or expired. A code works exactly once.
-    pub fn redeem_code(&self, code: &str) -> Option<(String, Scope)> {
-        self.redeem_code_at(code, Instant::now())
+    /// Consume a login code and register the session it was minted for under `token`; `None`
+    /// when the code is unknown, already used, expired or revoked. A code works exactly once.
+    pub fn redeem_code(&self, code: &str, token: &str) -> Option<SessionInfo> {
+        self.redeem_code_at(code, token, Instant::now())
     }
 
-    fn redeem_code_at(&self, code: &str, now: Instant) -> Option<(String, Scope)> {
-        let c = lock(&self.codes).remove(&hash(code))?;
-        (c.expires > now).then_some((c.client, c.scope))
+    fn redeem_code_at(&self, code: &str, token: &str, now: Instant) -> Option<SessionInfo> {
+        let (info, dropped) = {
+            let mut inner = lock(&self.inner);
+            let c = inner.codes.remove(&hash(code))?;
+            if c.expires <= now {
+                return None;
+            }
+            inner.insert(token, &c.client, c.scope)
+        };
+        self.announce_revoked(dropped);
+        Some(info)
     }
 
     /// Ids of sessions as they are revoked (WebSockets close on their own id).
@@ -352,29 +395,71 @@ mod tests {
     #[test]
     fn login_code_is_single_use() {
         let s = ClientSessions::new();
-        s.mint_code("c1", "browser@h", Scope::Full);
-        assert_eq!(s.redeem_code("nope"), None);
+        assert!(s.mint_code("c1", "browser@h", Scope::Full, None));
+        assert!(s.redeem_code("nope", "t0").is_none());
+        let info = s.redeem_code("c1", "t1").unwrap();
         assert_eq!(
-            s.redeem_code("c1"),
-            Some(("browser@h".to_string(), Scope::Full))
+            (info.client.as_str(), info.scope),
+            ("browser@h", Scope::Full)
         );
-        assert_eq!(s.redeem_code("c1"), None);
+        assert!(s.resolve("t1").is_some());
+        assert!(s.redeem_code("c1", "t2").is_none());
+    }
+
+    #[test]
+    fn login_codes_die_with_their_issuer() {
+        let s = ClientSessions::new();
+        let code = |c: &str, issuer: &str| {
+            assert!(s.mint_code(c, "browser@h", Scope::Full, Some(issuer)));
+        };
+        let dead = |c: &str| assert!(s.redeem_code(c, "new").is_none(), "{c}");
+
+        // Revoked by id.
+        let a = s.mint("a", "mac", Scope::Full);
+        let b = s.mint("b", "mac", Scope::Full);
+        code("by-a", &a.id);
+        code("by-b", &b.id);
+        assert!(s.mint_code("local", "browser@h", Scope::Full, None));
+        assert!(s.revoke_id(&a.id));
+        dead("by-a");
+        assert!(s.redeem_code("by-b", "from-b").is_some());
+        assert!(s.redeem_code("local", "from-local").is_some());
+        // A revoked session cannot register one either.
+        assert!(!s.mint_code("late", "browser@h", Scope::Full, Some(&a.id)));
+        dead("late");
+
+        // Revoked by client name: the issuer's codes, and codes that would sign it in again.
+        code("by-b2", &b.id);
+        assert!(s.mint_code("for-phone", "phone", Scope::Full, None));
+        assert_eq!(s.revoke_client("mac"), 1);
+        assert_eq!(s.revoke_client("phone"), 0);
+        dead("by-b2");
+        dead("for-phone");
+
+        // Evicted by the per-client cap.
+        let old = s.mint("old", "tui", Scope::Full);
+        code("by-old", &old.id);
+        for i in 0..MAX_PER_CLIENT {
+            s.mint(&format!("t{i}"), "tui", Scope::Full);
+        }
+        assert!(!s.exists(&old.id));
+        dead("by-old");
     }
 
     #[test]
     fn login_code_expires() {
         let s = ClientSessions::new();
         let t0 = Instant::now();
-        s.mint_code_at("c1", "b", Scope::Full, t0);
-        s.mint_code_at("c2", "b", Scope::Full, t0);
+        s.mint_code_at("c1", "b", Scope::Full, None, t0);
+        s.mint_code_at("c2", "b", Scope::Full, None, t0);
         assert!(s
-            .redeem_code_at("c1", t0 + LOGIN_CODE_TTL - Duration::from_secs(1))
+            .redeem_code_at("c1", "t1", t0 + LOGIN_CODE_TTL - Duration::from_secs(1))
             .is_some());
         // An expired code is gone for good, and is refused.
         assert!(s
-            .redeem_code_at("c2", t0 + LOGIN_CODE_TTL + Duration::from_secs(1))
+            .redeem_code_at("c2", "t2", t0 + LOGIN_CODE_TTL + Duration::from_secs(1))
             .is_none());
-        assert!(s.redeem_code_at("c2", t0).is_none());
+        assert!(s.redeem_code_at("c2", "t3", t0).is_none());
     }
 
     #[test]
@@ -386,12 +471,15 @@ mod tests {
                 &format!("c{i}"),
                 "b",
                 Scope::Full,
+                None,
                 t0 + Duration::from_millis(i as u64),
             );
         }
-        assert!(lock(&s.codes).len() <= MAX_CODES);
-        assert!(s.redeem_code_at("c0", t0).is_none());
-        assert!(s.redeem_code_at(&format!("c{MAX_CODES}"), t0).is_some());
+        assert!(lock(&s.inner).codes.len() <= MAX_CODES);
+        assert!(s.redeem_code_at("c0", "t0", t0).is_none());
+        assert!(s
+            .redeem_code_at(&format!("c{MAX_CODES}"), "t1", t0)
+            .is_some());
     }
 
     #[test]
