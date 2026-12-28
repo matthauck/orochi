@@ -6,6 +6,7 @@
 
 use crate::cmd::{run, succeeds};
 use crate::error::{GitError, Result};
+use crate::seed::{awaits_first_push, start_ref, SEED_REF};
 use crate::slot::{fetch, slot_status};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -60,7 +61,7 @@ async fn add_slot_inner(
             path.display()
         )));
     }
-    let start = format!("refs/remotes/origin/{default_branch}");
+    let start = start_ref(bare, default_branch).await?;
     let p = path.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "add", "--detach"];
     if !checkout {
@@ -204,7 +205,7 @@ pub async fn ensure_main(bare: &Path, wt_dir: &Path, default_branch: &str) -> Re
             path.display()
         )));
     }
-    let origin = format!("refs/remotes/origin/{default_branch}");
+    let origin = start_ref(bare, default_branch).await?;
     let p = path.to_string_lossy().into_owned();
     // `-B` points the local branch at origin; it fails when another worktree has it checked out.
     let on_branch = run(
@@ -240,6 +241,9 @@ pub async fn refresh_main(path: &Path, default_branch: &str) -> Result<MainRefre
         tracing::warn!(error = %e, "fetch failed; main checkout not updated from origin");
     }
     let origin = format!("refs/remotes/origin/{default_branch}");
+    if awaits_first_push(path, default_branch).await? {
+        return Ok(MainRefresh::UpToDate);
+    }
     if !succeeds(path, &["rev-parse", "--verify", "--quiet", &origin]).await? {
         return Ok(MainRefresh::Skipped {
             reason: format!("origin/{default_branch} is unknown"),
@@ -267,7 +271,16 @@ pub async fn refresh_main(path: &Path, default_branch: &str) -> Result<MainRefre
     if head == target {
         return Ok(MainRefresh::UpToDate);
     }
+    // Still on the seed of an empty clone, and the remote's history began elsewhere (a README
+    // made on the forge): unrelated, so not a fast-forward, but nothing is lost.
+    let on_seed = run(path, &["rev-parse", "--verify", "--quiet", SEED_REF])
+        .await
+        .is_ok_and(|seed| seed == head);
     match status.branch.as_deref() {
+        Some(b) if b == default_branch && on_seed => {
+            run(path, &["reset", "--keep", &origin]).await?;
+            Ok(MainRefresh::Updated)
+        }
         Some(b) if b == default_branch => match run(path, &["merge", "--ff-only", &origin]).await {
             Ok(_) => Ok(MainRefresh::Updated),
             Err(e) => Ok(MainRefresh::Skipped {

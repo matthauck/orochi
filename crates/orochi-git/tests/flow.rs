@@ -1079,3 +1079,119 @@ async fn an_untrusted_mark_is_out_of_the_slots_git_dir_and_missing_git_fails_clo
     std::fs::create_dir_all(&plain).unwrap();
     assert!(!is_untrusted_checkout(&plain).await);
 }
+
+fn commit_all(dir: &Path, msg: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", msg]);
+}
+
+#[tokio::test]
+async fn empty_remote_can_be_cloned_worked_in_and_pushed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare", "-b", "trunk"]);
+    let repo = add_repo(remote.to_str().unwrap(), &tmp.path().join("repos"), 1)
+        .await
+        .unwrap();
+    assert_eq!(repo.default_branch, "trunk");
+    assert_eq!(repo.slots.len(), 1);
+    assert!(awaits_first_push(&repo.bare_path, "trunk").await.unwrap());
+    // Cloning published nothing.
+    assert_eq!(git(&remote, &["for-each-ref"]), "");
+
+    let main = ensure_main(&repo.bare_path, &repo.wt_dir(), "trunk")
+        .await
+        .unwrap();
+    assert_eq!(
+        refresh_main(&main, "trunk").await.unwrap(),
+        MainRefresh::UpToDate
+    );
+    add_slot(&repo.bare_path, &repo.wt_dir(), "01", "trunk")
+        .await
+        .unwrap();
+
+    let slot = repo.slot_path("00");
+    // The seed is not work that could be lost.
+    assert!(slot_status(&slot).await.unwrap().is_clean());
+    let prep = prepare_slot(&slot, "me/first", "trunk", &repo.config, Checkout::Own)
+        .await
+        .unwrap();
+    assert!(slot_status(&slot).await.unwrap().is_clean());
+    assert_eq!(live_base(&slot, "trunk").await.unwrap(), prep.base_commit);
+    write(&slot.join("a.txt"), "a\n");
+    commit_all(&slot, "first");
+    assert_eq!(commits_ahead_of_default(&slot, "trunk").await.unwrap(), 1);
+    assert_eq!(slot_status(&slot).await.unwrap().unpushed.len(), 1);
+    assert!(matches!(
+        release_slot(&slot, "trunk", &repo.config, false)
+            .await
+            .unwrap(),
+        ReleaseOutcome::NeedsConfirmation { .. }
+    ));
+
+    // The default branch, then the task's: both share a root, so a PR is possible.
+    git(&slot, &["push", "-q", "origin", "trunk"]);
+    git(&slot, &["push", "-q", "origin", "me/first"]);
+    assert!(!awaits_first_push(&repo.bare_path, "trunk").await.unwrap());
+    assert_eq!(live_base(&slot, "trunk").await.unwrap(), prep.base_commit);
+    git(&slot, &["push", "-q", "origin", "me/first:trunk"]);
+    assert_eq!(
+        refresh_main(&main, "trunk").await.unwrap(),
+        MainRefresh::Updated
+    );
+    assert!(main.join("a.txt").is_file());
+    assert_eq!(
+        release_slot(&slot, "trunk", &repo.config, false)
+            .await
+            .unwrap(),
+        ReleaseOutcome::Released
+    );
+    assert!(slot.join("a.txt").is_file());
+}
+
+#[tokio::test]
+async fn empty_clone_follows_history_started_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    let repo = add_repo(remote.to_str().unwrap(), &tmp.path().join("repos"), 2)
+        .await
+        .unwrap();
+    let main = ensure_main(&repo.bare_path, &repo.wt_dir(), "main")
+        .await
+        .unwrap();
+    let old = repo.slot_path("00");
+    let prep = prepare_slot(&old, "me/old", "main", &repo.config, Checkout::Own)
+        .await
+        .unwrap();
+    write(&old.join("a.txt"), "a\n");
+    commit_all(&old, "old");
+
+    write(&remote.join("README.md"), "# hi\n");
+    commit_all(&remote, "made on the forge");
+    let head = git(&remote, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        refresh_main(&main, "main").await.unwrap(),
+        MainRefresh::Updated
+    );
+    assert_eq!(git(&main, &["rev-parse", "HEAD"]), head);
+    assert!(main.join("README.md").is_file());
+    let new = prepare_slot(
+        &repo.slot_path("01"),
+        "me/new",
+        "main",
+        &repo.config,
+        Checkout::Own,
+    )
+    .await
+    .unwrap();
+    assert_eq!(new.base_commit, head);
+    // Work cut from the seed keeps its base and stays usable.
+    let again = prepare_slot(&old, "me/old", "main", &repo.config, Checkout::Own)
+        .await
+        .unwrap();
+    assert_eq!(again.base_commit, prep.base_commit);
+    assert_eq!(live_base(&old, "main").await.unwrap(), prep.base_commit);
+}

@@ -1713,6 +1713,17 @@ pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
     }
 }
 
+/// Add-on while the repo's remote has no commits: a forge makes the first branch pushed its
+/// default, so a task branch must not be the first.
+pub(crate) fn empty_remote_prompt(default_branch: &str) -> String {
+    format!(
+        "This repo's remote was empty when last checked: `{default_branch}` exists only locally, \
+         as an empty initial commit. When the user asks you to push or open a PR and \
+         `origin/{default_branch}` still does not exist, first run `git push origin \
+         {default_branch}`, so that your branch does not become the remote's default."
+    )
+}
+
 /// Add-on for sessions linked to a PR (opened from the PR inbox or by a rule): messages from
 /// orochi there are one-liners (`Review this PR: <url>`), so the guidance on forge text is here.
 pub(crate) const PR_SESSION_PROMPT: &str = "This session is about a pull request; orochi's \

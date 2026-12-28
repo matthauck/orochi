@@ -353,7 +353,8 @@ pub fn parse_progress_line(line: &str) -> Option<(String, Option<u8>)> {
     Some((label.to_string(), percent))
 }
 
-/// Clone `remote_url` bare under `root`, wire up fetch refspec, create pool slots.
+/// Clone `remote_url` bare under `root`, wire up fetch refspec, create pool slots. An empty
+/// remote works too (see [`crate::seed`]).
 pub async fn add_repo(remote_url: &str, root: &Path, pool_size: u32) -> Result<RepoInfo> {
     add_repo_with_progress(remote_url, root, pool_size, |_| {}).await
 }
@@ -462,6 +463,7 @@ async fn add_repo_inner(
     )
     .await?;
     drop_clone_copies(bare, &default_branch).await?;
+    crate::seed::seed_if_empty(bare, &default_branch).await?;
     std::fs::write(repo_root.join(".git"), "gitdir: ./.bare\n")?;
     std::fs::create_dir_all(repo_root.join("wt"))?;
     let mut info = RepoInfo::load(repo_root, spec).await?;
@@ -722,7 +724,7 @@ pub async fn ensure_pool_with_progress(
     run(&repo.bare_path, &["worktree", "prune"]).await?;
     let existing = list_slots(repo).await?;
     std::fs::create_dir_all(repo.wt_dir())?;
-    let start = format!("refs/remotes/origin/{}", repo.default_branch);
+    let start = crate::seed::start_ref(&repo.bare_path, &repo.default_branch).await?;
     for i in 0..pool_size {
         let name = format!("{i:02}");
         if existing.iter().any(|s| s.name == name) {

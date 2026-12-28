@@ -7542,6 +7542,29 @@ async fn wait_clone_state(e: &Env, id: &str, want: Option<&str>) -> Value {
 }
 
 #[tokio::test]
+async fn empty_remote_is_added_and_takes_a_task() {
+    let mut e = setup().await;
+    e.remote = e._tmp.path().join("origin").join("empty");
+    std::fs::create_dir_all(&e.remote).unwrap();
+    git(&e.remote, &["init", "-q", "--bare", "-b", "main"]);
+    let v = e.add_repo().await;
+    assert_eq!(v["repo"]["default_branch"], "main");
+    assert_eq!(v["slots"].as_array().unwrap().len(), 2);
+    let t = e
+        .new_task(v["repo"]["id"].as_str().unwrap(), "start the project")
+        .await;
+    let id = t["id"].as_str().unwrap();
+    wait_for("the session", || async { !e.fake.specs().is_empty() }).await;
+    let prompt = e.fake.specs().remove(0).append_system_prompt.unwrap();
+    assert!(prompt.contains("`git push origin main`"), "{prompt}");
+    let slot = e.fake.specs().remove(0).cwd;
+    std::fs::write(slot.join("a.txt"), "a\n").unwrap();
+    let (st, d) = e.get(&format!("/api/tasks/{id}/diff")).await;
+    assert_eq!(st, 200, "{d}");
+    assert!(d.to_string().contains("a.txt"), "{d}");
+}
+
+#[tokio::test]
 async fn repo_add_clones_in_the_background() {
     let e = setup().await;
     let mut rx = e.state.bus.subscribe();

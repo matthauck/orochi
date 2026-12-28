@@ -70,7 +70,7 @@ The daemon runs on whatever host is always on (dev box, home server or laptop) a
 
 ## Repo layout and the worktree pool
 
-Every repo is a bare clone with a fixed pool of worktree slots that are leased to tasks and reset on release, so build caches stay warm and no one ever picks a folder. Adding a repo registers it at once and clones in the background (with progress); tasks created meanwhile wait for the clone.
+Every repo is a bare clone with a fixed pool of worktree slots that are leased to tasks and reset on release, so build caches stay warm and no one ever picks a folder. Adding a repo registers it at once and clones in the background (with progress); tasks created meanwhile wait for the clone. An empty remote works too: a local empty commit stands in for `origin/<default>` until that branch is pushed.
 
 ```
 ~/code/<repo>/               # repos_layout = "host": ~/code/<forge-host>/<owner>/<repo>/
