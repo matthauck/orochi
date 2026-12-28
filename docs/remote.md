@@ -42,6 +42,7 @@ ssh = "devbox"                  # ssh destination: a Host from ~/.ssh/config, or
 [[profile]]
 name = "other-port"
 url = "http://127.0.0.1:7979"   # a daemon reachable directly (no tunnel)
+# allow_plain_http = true       # only for http:// to another host over a VPN (see below)
 # token_file = "~/orochi-2-session"   # a session token from `orochi session new` on that daemon's host
 ```
 
@@ -49,6 +50,12 @@ Rules: names are `[a-z0-9_-]+` and unique; `local` is reserved; a profile has ex
 `ssh` or `url`. The default `local_port` is `17800 + (fnv1a32(name) % 200)`, so a profile keeps
 the same web origin (and the web client's stored settings) across runs; two profiles that land
 on the same port are an error until one sets `local_port`.
+
+**`url` profiles.** The session token goes with every request, so a `url` must be `https://`, or
+`http://` to this machine (`localhost`, `127.0.0.0/8`, `[::1]`). If the network to another host is
+already encrypted (a VPN), set `allow_plain_http = true` on that profile; without it,
+`profiles.toml` is rejected. A URL with a user name or password in it is always rejected.
+`OROCHI_DAEMON_URL`, which you set yourself, is not checked.
 
 ## Command line
 

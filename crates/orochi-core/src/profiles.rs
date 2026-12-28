@@ -24,7 +24,8 @@ pub enum Target {
         remote_orochi: Option<String>,
         ssh_args: Vec<String>,
     },
-    /// A daemon reachable at `url`, its token in `token_file` (else `OROCHI_TOKEN`).
+    /// A daemon reachable at `url`, its token in `token_file` (else `OROCHI_TOKEN`). The URL is
+    /// https, or plain http to a loopback host, unless the profile set `allow_plain_http`.
     Url {
         url: String,
         token_file: Option<PathBuf>,
@@ -53,6 +54,33 @@ impl Profile {
             Target::Url { .. } => "url",
         }
     }
+}
+
+/// `localhost` or a loopback address: traffic to it stays on this machine.
+fn is_loopback(host: Option<url::Host<&str>>) -> bool {
+    match host {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
+    }
+}
+
+/// A `url` profile's address, in the normalized form clients connect to. The session token goes
+/// with every request, so plain http is only for loopback hosts unless the profile opts in.
+fn check_url(url: &str, allow_plain_http: bool) -> Result<String, &'static str> {
+    // The parser the HTTP client uses, so the host checked here is the host connected to.
+    let u = url::Url::parse(url.trim()).map_err(|_| "url must be http(s)")?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err("url must be http(s)");
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err("url must not contain a user name or password");
+    }
+    if u.scheme() == "http" && !allow_plain_http && !is_loopback(u.host()) {
+        return Err("plain http would send the session token unencrypted; use https, or set `allow_plain_http = true` on this profile if the network to that host is already encrypted (a VPN)");
+    }
+    Ok(u.as_str().trim_end_matches('/').to_string())
 }
 
 /// Parsed `profiles.toml`, with `local` first.
@@ -91,6 +119,7 @@ struct RawProfile {
     #[serde(default)]
     ssh_args: Vec<String>,
     token_file: Option<String>,
+    allow_plain_http: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -157,6 +186,12 @@ impl Profiles {
                     if dest.is_empty() || dest.starts_with('-') {
                         return bad(format!("profile {:?}: bad ssh destination", p.name));
                     }
+                    if p.allow_plain_http.is_some() {
+                        return bad(format!(
+                            "profile {:?}: allow_plain_http is for url profiles",
+                            p.name
+                        ));
+                    }
                     if p.token_file.is_some() {
                         return bad(format!(
                             "profile {:?}: token_file is for url profiles (ssh reads the token over ssh)",
@@ -180,10 +215,6 @@ impl Profiles {
                     }
                 }
                 (None, Some(url)) => {
-                    let url = url.trim().trim_end_matches('/').to_string();
-                    if !(url.starts_with("http://") || url.starts_with("https://")) {
-                        return bad(format!("profile {:?}: url must be http(s)", p.name));
-                    }
                     if p.remote_port.is_some()
                         || p.local_port.is_some()
                         || p.remote_orochi.is_some()
@@ -194,6 +225,10 @@ impl Profiles {
                             p.name
                         ));
                     }
+                    let url = match check_url(&url, p.allow_plain_http.unwrap_or(false)) {
+                        Ok(url) => url,
+                        Err(why) => return bad(format!("profile {:?}: {why}", p.name)),
+                    };
                     Target::Url {
                         url,
                         token_file: p.token_file.map(|t| expand_home(&t, home)),
@@ -306,6 +341,65 @@ token_file = "~/t"
             }
         );
         assert_eq!(p.get("direct").unwrap().kind(), "url");
+    }
+
+    #[test]
+    fn plain_http_is_for_loopback_unless_opted_in() {
+        let parse = |url: &str, extra: &str| {
+            let text = format!("[[profile]]\nname = \"a\"\nurl = '{url}'\n{extra}");
+            Profiles::parse(&text, Path::new("/h")).map(|p| match &p.list[1].target {
+                Target::Url { url, .. } => url.clone(),
+                t => panic!("{t:?}"),
+            })
+        };
+        for url in [
+            "http://127.0.0.1:7878",
+            "http://127.8.9.1",
+            "http://localhost:7878",
+            "HTTP://LocalHost:7878",
+            "http://[::1]:7878",
+            "https://box.example:7878",
+            "https://192.168.1.5",
+        ] {
+            assert!(parse(url, "").is_ok(), "{url}");
+        }
+        for url in [
+            "http://box.example:7878",
+            "http://192.168.1.5:7878",
+            "http://0.0.0.0:7878",
+            "http://127.0.0.1.example.com",
+            "http://localhost.example.com",
+            "http://localhost./",
+            "http://[2001:db8::1]:7878",
+        ] {
+            let e = parse(url, "").unwrap_err().to_string();
+            assert!(e.contains("allow_plain_http = true"), "{url}: {e}");
+            assert!(parse(url, "allow_plain_http = true").is_ok(), "{url}");
+        }
+        // Whatever stands before an `@` is not the host; such URLs are refused outright.
+        for url in [
+            "http://localhost@box.example",
+            "http://127.0.0.1:7878@box.example",
+            "https://user:pw@box.example",
+            "http://user@127.0.0.1",
+        ] {
+            for extra in ["", "allow_plain_http = true"] {
+                let e = parse(url, extra).unwrap_err().to_string();
+                assert!(e.contains("user name or password"), "{url}: {e}");
+            }
+        }
+        // Clients get the form that was checked, not the text in the file.
+        assert_eq!(
+            parse("http://127.1:7979/", "").unwrap(),
+            "http://127.0.0.1:7979"
+        );
+        let e = Profiles::parse(
+            "[[profile]]\nname = \"a\"\nssh = \"x\"\nallow_plain_http = true",
+            Path::new("/h"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("for url profiles"), "{e}");
     }
 
     #[test]
