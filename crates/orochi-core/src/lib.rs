@@ -21,6 +21,7 @@ pub mod models;
 pub mod peer;
 pub mod pr;
 pub mod profiles;
+mod redact;
 pub mod report;
 pub mod resource_limits;
 pub mod rule;
@@ -48,6 +49,7 @@ pub use model::*;
 pub use models::{vendor_of, ModelCatalog, ModelInfo, Vendor};
 pub use peer::peer_name;
 pub use pr::*;
+pub use redact::redact_url_userinfo;
 pub use report::{
     ReportChoice, ReportItem, ReportKind, ReportResponse, ReportSeverity, ReportSource,
     ReportStatus,

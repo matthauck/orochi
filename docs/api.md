@@ -385,13 +385,15 @@ Builds that asked the daemon's memory gate before starting (`docs/build-resource
 
 ## Repos
 
+Wherever a `Repo` or its remote URL appears (responses, events, error messages, audit records), credentials in the URL are left out: the userinfo of `http(s)` and other URLs, and only the password of an `ssh://` one (`git@host:path` is unchanged). The daemon keeps the URL as given, so git still uses them (it is also in the clone's `.bare/config`, which agents can read).
+
 ### `GET /api/repos`
 `200` -> `Repo[]`; a repo still cloning (or whose clone failed) carries `clone` (progress from memory, just `state` + `error` after a daemon restart).
 
 ### `POST /api/repos`  -- add by remote URL (bare clone + pool, in the background)
 Request: `{ "remote_url": "git@github.com:owner/repo.git", "pool_size": 3 }` (`pool_size` optional; default from config).
 Validates, inserts the repo row at once and returns; the daemon then clones bare into `<repos_root>/<repo>/.bare` (`<repo>-<owner>` / `<repo>-<owner>-<host>` on a name clash; with config `repos_layout = "host"`: `<repos_root>/<host>/<owner>/<repo>`; see configuration.md), writes the `.git` pointer file and creates `pool_size` worktree slots under `wt/00..` in a detached task (a client disconnect does not cancel it; a daemon restart restarts it). Progress arrives as `repo_clone_progress`; the end as `repo_updated` (ready: `clone` absent, real `default_branch`, slots exist; or failed: `clone.state = failed` with `clone.error`) plus a `notification` ("Repo ready: <full_name>" / "Repo clone failed: ..."; route `#/inbox`). Tasks may be created meanwhile and wait (`starting = clone`).
-`202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. `400` on unparseable URL.
+`202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. The URL as clients see it (without credentials) names the same repo and retries with the stored one. `400` on unparseable URL.
 A partial directory (no `.orochi/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
 
 ### `DELETE /api/repos/:id`  -- unregister a repo

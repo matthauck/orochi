@@ -67,9 +67,12 @@ impl Store {
         .await;
         match res {
             Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(StoreError::Conflict(
-                format!("repo {} already registered", repo.remote_url),
-            )),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                Err(StoreError::Conflict(format!(
+                    "repo {} already registered",
+                    orochi_core::redact_url_userinfo(&repo.remote_url)
+                )))
+            }
             Err(e) => Err(e.into()),
         }
     }

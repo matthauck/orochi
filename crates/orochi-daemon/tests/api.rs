@@ -401,6 +401,47 @@ async fn prune_worktrees_removes_unused_slots_only() {
     assert_eq!(v["repos"], json!([]), "{v}");
 }
 
+/// Credentials in a remote URL are kept for git but never shown or recorded; a client retries a
+/// failed clone with the URL as it was shown.
+#[tokio::test]
+async fn remote_url_credentials_are_not_shown_or_recorded() {
+    let e = setup().await;
+    let mut events = e.state.bus.subscribe();
+    // Nothing listens on port 1: the clone fails at once.
+    let secret = "https://bob:s3cret@127.0.0.1:1/owner/proj.git";
+    let shown = "https://127.0.0.1:1/owner/proj.git";
+    let (st, v) = e.post("/api/repos", json!({"remote_url": secret})).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["remote_url"], shown, "{v}");
+    let id = orochi_core::RepoId(v["repo"]["id"].as_str().unwrap().to_string());
+    let failed = || async {
+        let (_, list) = e.get("/api/repos").await;
+        assert!(!list.to_string().contains("s3cret"), "{list}");
+        list[0]["clone"]["state"] == "failed"
+    };
+    wait_for("the clone to fail", failed).await;
+    let (st, v) = e.post("/api/repos", json!({"remote_url": secret})).await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("the retry to fail", failed).await;
+
+    // Retrying with the shown URL clones with the stored one.
+    let (st, v) = e.post("/api/repos", json!({"remote_url": shown})).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["id"], id.to_string().as_str(), "{v}");
+    wait_for("the second retry to fail", failed).await;
+    assert_eq!(e.store.get_repo(&id).await.unwrap().remote_url, secret);
+
+    let (st, v) = e.req("DELETE", &format!("/api/repos/{id}"), None).await;
+    assert_eq!(st, 204, "{v}");
+    let audit = e.store.list_audit(None, 100).await.unwrap();
+    assert!(audit.iter().any(|a| a.kind == "repo_removed"));
+    assert!(!format!("{audit:?}").contains("s3cret"), "{audit:?}");
+    while let Ok(ev) = events.try_recv() {
+        let ev = serde_json::to_string(&ev).unwrap();
+        assert!(!ev.contains("s3cret"), "{ev}");
+    }
+}
+
 #[tokio::test]
 async fn repo_add_duplicate_and_discover() {
     let e = setup().await;
