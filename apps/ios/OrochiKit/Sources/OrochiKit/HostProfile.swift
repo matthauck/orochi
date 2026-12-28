@@ -91,7 +91,11 @@ public func parseToken(_ out: String) -> String? {
 }
 
 /// `authorized_keys` line for this phone's key that only allows reading the token and reaching
-/// the daemon port: no shell, no other forwards. `orochi` must be at `orochiPath` on the host.
+/// the daemon port: no shell, no other TCP forwards. `orochi` must be at `orochiPath` on the host.
+///
+/// `port-forwarding` allows both directions, so each needs its own limit. `permitlisten` cannot
+/// say "none" (sshd rejects the whole line); port 1 on localhost is one only root can listen on.
+/// Neither option covers listening on a Unix socket: that takes `sshd_config` (docs/ios.md).
 public func restrictedAuthorizedKeysLine(publicKey: String, daemonPort: Int = 7878, orochiPath: String = "~/.local/bin/orochi") -> String {
-    #"restrict,port-forwarding,permitopen="127.0.0.1:\#(daemonPort)",command="\#(orochiPath) session new --client ios --scope mobile" \#(publicKey)"#
+    #"restrict,port-forwarding,permitopen="127.0.0.1:\#(daemonPort)",permitlisten="localhost:1",command="\#(orochiPath) session new --client ios --scope mobile" \#(publicKey)"#
 }

@@ -126,12 +126,6 @@ Mac and iOS apps inject `window.__OROCHI_TOKEN__`. `orochi open` gives a plain b
 afterwards. A pasted `?token=` still works and is stripped the same way. A reload of a plain-browser
 tab loses the token; run `orochi open` again (or paste a token into the page that asks).
 
-**Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
-`permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
-(`ssh -L`/`-W` to a socket path), and a socket peer is trusted as the host's own user. The daemon
-refuses a socket peer that is `sshd` / `sshd-session` as a second line of defence, but do not rely
-on it: use `restrict,port-forwarding,permitopen="127.0.0.1:7878",command="..."`.
-
 ```sh
 orochi session new --client ios --scope mobile   # token = last line of stdout; --json for the object
 orochi session list [--json]                     # id, client, scope, created, last seen
@@ -144,6 +138,32 @@ cannot open a shell, attach, approve permissions (it can answer an agent's quest
 the auto-mode classifier. Up to 8 sessions are kept per client name (a ninth drops the oldest).
 Revoking closes that session's open connections at once. A daemon without client sessions answers
 404; update it.
+
+### Restricted keys
+
+A key that only needs to reach orochi can be limited in `authorized_keys`:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="..." <public key>
+```
+
+**Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
+`permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
+(`ssh -L`/`-W` to a socket path), and a socket peer is trusted as the host's own user. The daemon
+refuses a socket peer that is `sshd` / `sshd-session` as a second line of defence, but do not rely
+on it.
+
+`port-forwarding` also allows remote forwards (`ssh -R`), which `permitopen=` does not limit;
+`permitlisten="localhost:1"` does (OpenSSH 7.8 or later). There is no `permitlisten="none"` in
+`authorized_keys`: sshd rejects a line that has it. Port 1 on localhost is one only root can
+listen on. No key option limits remote forwards that listen on a **Unix socket**, so the key can
+still create one where your user can write. To refuse those too, set this in the host's
+`sshd_config` (orochi forwards TCP ports only):
+
+```
+Match User <user>
+    AllowStreamLocalForwarding no
+```
 
 ## Interfaces between the pieces
 
