@@ -401,6 +401,27 @@ async fn prune_worktrees_removes_unused_slots_only() {
     assert_eq!(v["repos"], json!([]), "{v}");
 }
 
+/// A `wt/.trash` that is a symlink is not looked into, so nothing behind it gets deleted.
+#[tokio::test]
+async fn prune_worktrees_ignores_a_symlinked_trash() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("keep")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), root.join("wt/.trash")).unwrap();
+
+    let (st, dry) = e.post("/api/worktrees/prune?dry_run=true", json!({})).await;
+    assert_eq!(st, 200, "{dry}");
+    let trashed: u64 = dry["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["trash"].as_u64())
+        .sum();
+    assert_eq!(trashed, 0, "{dry}");
+}
+
 /// Credentials in a remote URL are kept for git but never shown or recorded; a client retries a
 /// failed clone with the URL as it was shown.
 #[tokio::test]

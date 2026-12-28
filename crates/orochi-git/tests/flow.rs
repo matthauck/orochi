@@ -589,6 +589,26 @@ async fn trash_then_purge_leaves_worktree_list_clean() {
 }
 
 #[tokio::test]
+async fn a_symlinked_trash_directory_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let wt = repo.slots[0].path.parent().unwrap().to_path_buf();
+    let slot = add_slot(&repo.bare_path, &wt, "07", "main").await.unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    write(&elsewhere.join("keep/file"), "mine\n");
+    std::os::unix::fs::symlink(&elsewhere, wt.join(TRASH_NAME)).unwrap();
+
+    assert!(trash_slot(&wt, &slot).is_err());
+    assert!(slot.exists());
+    assert!(purge_all_trash(&repo.bare_path, &wt).await.is_err());
+    let through = wt.join(TRASH_NAME).join("keep");
+    assert!(purge_trash(&repo.bare_path, &through).await.is_err());
+    assert!(elsewhere.join("keep/file").exists());
+}
+
+#[tokio::test]
 async fn unchecked_slot_is_populated_once_by_prepare_for_pr() {
     let tmp = tempfile::tempdir().unwrap();
     let remote = make_remote(tmp.path());

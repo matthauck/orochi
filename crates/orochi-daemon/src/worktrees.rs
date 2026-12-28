@@ -397,9 +397,10 @@ impl AppState {
                 continue;
             }
             let wt = repo.root_path.join("wt");
-            let leftovers: Vec<PathBuf> = std::fs::read_dir(wt.join(orochi_git::TRASH_NAME))
-                .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
-                .unwrap_or_default();
+            let leftovers = orochi_git::trashed_dirs(&wt).unwrap_or_else(|e| {
+                tracing::warn!(repo = %repo.name, error = %e, "not purging trashed slots");
+                Vec::new()
+            });
             let (slots, mut paths): (Vec<String>, Vec<PathBuf>) = if dry_run {
                 self.store
                     .list_slots(&repo.id)
@@ -1617,7 +1618,8 @@ fn merge_event(old: Option<&serde_json::Value>, new: &serde_json::Value) -> serd
 }
 
 /// Set orochi's `WorktreeCreate` / `WorktreeRemove` / `Stop` hook groups in `<clone>/.claude/settings.local.json`,
-/// keeping every other key. A file that is not a JSON object is left alone (error).
+/// keeping every other key. A file that is not a JSON object is left alone (error), and so is one
+/// that would be written through a symlink (see [`check_settings_target`]).
 pub(crate) fn merge_hooks(
     clone: &std::path::Path,
     hooks: &serde_json::Value,
@@ -1646,8 +1648,24 @@ pub(crate) fn merge_hooks(
         return Ok(());
     }
     std::fs::create_dir_all(clone.join(".claude")).map_err(|e| e.to_string())?;
+    check_settings_target(clone, &path)?;
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
     std::fs::write(&path, text + "\n").map_err(|e| e.to_string())
+}
+
+/// A checkout's tracked content decides what is at `.claude/`, so write only to a file that is
+/// not a symlink, in a folder that resolves to somewhere inside `clone`.
+fn check_settings_target(clone: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
+    let resolve =
+        |p: &std::path::Path| std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
+    let dir = path.parent().unwrap_or(clone);
+    if !resolve(dir)?.starts_with(resolve(clone)?) {
+        return Err(format!("{} leads outside the checkout", dir.display()));
+    }
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{} is a symlink", path.display()));
+    }
+    Ok(())
 }
 
 /// Add-on to the session system prompt (`--append-system-prompt-file`).
@@ -1861,6 +1879,41 @@ mod tests {
         assert!(!is_orochi_group(&user));
         assert!(!is_orochi_group(&serde_json::json!(1)));
         assert!(is_orochi_group(&new_orochi));
+    }
+
+    #[test]
+    fn merge_hooks_does_not_write_through_symlinks() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let hooks = serde_json::json!({"Stop": [{"hooks": [{"command": "orochi hook"}]}]});
+        let victim = outside.path().join("settings.local.json");
+
+        // The settings file is a link, to a file that exists or one that does not.
+        for body in [Some("{}"), None] {
+            let clone = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(clone.path().join(".claude")).unwrap();
+            if let Some(b) = body {
+                std::fs::write(&victim, b).unwrap();
+            } else {
+                std::fs::remove_file(&victim).unwrap();
+            }
+            symlink(&victim, clone.path().join(LOCAL_SETTINGS)).unwrap();
+            assert!(merge_hooks(clone.path(), &hooks).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).ok().as_deref(), body);
+        }
+
+        // `.claude` is a link out of the checkout.
+        let clone = tempfile::tempdir().unwrap();
+        symlink(outside.path(), clone.path().join(".claude")).unwrap();
+        assert!(merge_hooks(clone.path(), &hooks).is_err());
+        assert!(!victim.exists());
+
+        // A link that stays inside the checkout is fine.
+        let clone = tempfile::tempdir().unwrap();
+        std::fs::create_dir(clone.path().join(".agents")).unwrap();
+        symlink(".agents", clone.path().join(".claude")).unwrap();
+        merge_hooks(clone.path(), &hooks).unwrap();
+        assert!(clone.path().join(".agents/settings.local.json").exists());
     }
 
     #[test]

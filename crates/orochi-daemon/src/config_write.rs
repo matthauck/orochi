@@ -127,21 +127,25 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "config.toml".into());
-    let tmp = dir.join(format!(".{name}.orochi-{}.tmp", std::process::id()));
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    // A name nobody can plant a file or link at in advance, and `create_new` never opens one
+    // that is already there.
+    let token = crate::auth::random_token();
+    let tmp = dir.join(format!(
+        ".{name}.orochi-{}.tmp",
+        token.get(..16).unwrap_or(&token)
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
+    f.write_all(text.as_bytes())
+        .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(mode)))
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 impl AppState {
@@ -246,6 +250,22 @@ mod tests {
         assert_eq!(c.pr_commands.ci_finished, "CI \"done\" on this PR");
         assert!(set_pr_commands("pr_commands = 3", &[("review", "x")]).is_err());
         assert!(set_pr_commands("not toml [", &[("review", "x")]).is_err());
+    }
+
+    #[test]
+    fn atomic_write_ignores_a_planted_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "keep\n").unwrap();
+        let p = dir.path().join("config.toml");
+        let planted = dir
+            .path()
+            .join(format!(".config.toml.orochi-{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, planted).unwrap();
+        write_atomic(&p, "a = 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep\n");
+        assert!(std::fs::symlink_metadata(&p).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a = 1\n");
     }
 
     #[test]
