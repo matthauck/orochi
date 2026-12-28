@@ -65,6 +65,8 @@ mod task_settings;
 mod task_tree;
 mod tasks;
 mod terminal;
+mod trust;
+mod trusted_default;
 pub mod turn_end;
 pub mod userenv;
 pub mod webhook;
@@ -395,6 +397,8 @@ pub(crate) fn protected_paths_for(config: &Config, clone_root: Option<&Path>) ->
         // versions.
         format!("{data}/run/**"),
         format!("{data}/agent-token"),
+        // What the daemon runs a repo's hooks from ([`trusted_default`]).
+        format!("{data}/{}/**", trusted_default::DIR),
     ];
     let config_dir = config.config_dir();
     let cfg = abs(&config_dir);
@@ -508,6 +512,11 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
                 format!("{r}/.bare/{mark}/**"),
                 // Where earlier versions put a slot's mark.
                 format!("{r}/.bare/worktrees/*/{mark}"),
+                // Claude's project settings and hook scripts at the clone root and in the
+                // shared checkout, whether or not they exist yet: the hooks of the Claude
+                // sessions there run outside any sandbox.
+                format!("{r}/.claude/**"),
+                format!("{r}/wt/main/.claude/**"),
             ]
         }))
         .collect()
@@ -526,12 +535,15 @@ fn create_codex_protected_placeholders(root: &Path) {
         tracing::warn!(path = %path.display(), %error,
             "could not create a protected path of the Codex sandbox");
     };
-    for dir in [
+    let main = orochi_git::main_path(&root.join("wt"));
+    let main_claude = main.join(".git").exists().then(|| main.join(".claude"));
+    for dir in main_claude.into_iter().chain([
+        root.join(".claude"),
         root.join(".orochi"),
         bare.join("hooks"),
         bare.join("info"),
         bare.join(orochi_git::UNTRUSTED_MARKER),
-    ] {
+    ]) {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             warn(&dir, e);
         }
@@ -1012,9 +1024,19 @@ mod codex_tests {
             "/r/.bare/worktrees/*/orochi-untrusted",
             "/r/.orochi/**",
             "/r/wt/*/.git",
+            // Settings and hook scripts not there yet.
+            "/r/.claude/**",
+            "/r/wt/main/.claude/**",
         ] {
             assert!(p.iter().any(|x| x == want), "{want}");
         }
+        // Where the daemon's own hooks come from: neither read nor written.
+        let cfg = Config {
+            data_dir: Some("/d".into()),
+            ..Config::default()
+        };
+        assert!(protected_paths_for(&cfg, Some(Path::new("/r")))
+            .contains(&"/d/trusted-default/**".to_string()));
         assert_eq!(
             clone_write_dirs(Path::new("/r")),
             [
@@ -1034,6 +1056,7 @@ mod codex_tests {
         std::fs::create_dir_all(r.join(".bare/worktrees/00")).unwrap();
         std::fs::create_dir_all(r.join(".bare/info")).unwrap();
         std::fs::write(r.join(".bare/info/attributes"), "*.a binary\n").unwrap();
+        std::fs::create_dir_all(r.join("wt/main/.git")).unwrap();
         let read_only = clone_codex_protected_paths(&r);
         let cfg = permission_profile_config(&ProfileSpec {
             read_only: &read_only,
@@ -1046,6 +1069,8 @@ mod codex_tests {
         });
         let fs = &cfg["permissions"]["orochi"]["filesystem"];
         for p in [
+            ".claude",
+            "wt/main/.claude",
             ".orochi",
             ".bare/hooks",
             ".bare/info/attributes",
@@ -1130,7 +1155,7 @@ mod codex_tests {
         let p = protected_paths_for(&with_key("~/.ssh/some_key", "/c".into()), None);
         assert!(p.contains(&format!("{home}/.ssh/some_key")), "{p:?}");
         let p = protected_paths_for(&with_key("", "/c".into()), None);
-        assert_eq!(p.len(), 5, "{p:?}");
+        assert_eq!(p.len(), 6, "{p:?}");
     }
 
     #[test]

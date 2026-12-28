@@ -157,7 +157,7 @@ impl AppState {
         let Some(full) = repo.full_name.as_deref().map(str::to_ascii_lowercase) else {
             return vec![];
         };
-        let mut prs: Vec<PullRequest> = self
+        let prs: Vec<PullRequest> = self
             .store
             .list_prs(&orochi_store::PrFilter {
                 forge: repo.forge_id.clone(),
@@ -172,8 +172,40 @@ impl AppState {
                     && head.owns(p)
             })
             .collect();
+        let mut linkable = Vec::new();
+        for p in prs {
+            let same_commit = head.sha.as_deref() == Some(p.head_sha.as_str());
+            if same_commit
+                || self
+                    .may_link_by_name(repo, p.number, &p.head_sha, head.sha.as_deref())
+                    .await
+            {
+                linkable.push(p);
+            }
+        }
+        let mut prs = linkable;
         prs.sort_by_key(|p| (p.state != PrState::Open, std::cmp::Reverse(p.last_activity)));
         prs
+    }
+
+    /// A fork names its head branch as it likes, so a PR from someone else's fork belongs to a
+    /// task by branch name only when `rev` (the task's branch or commit) holds the PR's own
+    /// commits. Any other PR: true.
+    pub(crate) async fn may_link_by_name(
+        &self,
+        repo: &Repo,
+        number: u64,
+        head_sha: &str,
+        rev: Option<&str>,
+    ) -> bool {
+        match self.mirrored_head(repo, number).await {
+            Ok(Some(crate::trust::PrHead::Fork(_))) => {}
+            _ => return true,
+        }
+        let Some(rev) = rev else {
+            return false;
+        };
+        orochi_git::carries_commit(&repo.bare_path, rev, head_sha, &repo.default_branch).await
     }
 
     /// The mirrored PR `number` of `repo`, if synced.
@@ -199,7 +231,14 @@ impl AppState {
     ///
     /// Returns the number of a PR the agent created (its URL is in the output of `gh pr
     /// create`) that is not mirrored yet: the caller fetches it ([`Self::link_created_pr`]).
-    pub(crate) async fn follow_branch(&self, tid: &TaskId) -> ApiResult<Option<u64>> {
+    pub(crate) async fn follow_branch(self: &Arc<Self>, tid: &TaskId) -> ApiResult<Option<u64>> {
+        let unsynced = self.relink_branch(tid).await;
+        // The branch it moved to may be someone else's PR.
+        self.enforce_trust(tid).await;
+        unsynced
+    }
+
+    async fn relink_branch(&self, tid: &TaskId) -> ApiResult<Option<u64>> {
         let store = &self.store;
         let task = store.get_task(tid).await?;
         if !follows_branch(&task) || task.done_at.is_some() {
@@ -345,6 +384,7 @@ impl AppState {
         }
         tracing::info!(task = %tid, pr = n, "linked the PR the agent created (no forge to check it)");
         self.emit_task_updated_quiet(tid).await;
+        self.enforce_trust(tid).await;
     }
 
     /// `GET /api/tasks/:id/branches`.

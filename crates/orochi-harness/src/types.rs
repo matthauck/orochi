@@ -33,6 +33,14 @@ pub enum HarnessError {
 
 pub type Result<T> = std::result::Result<T, HarnessError>;
 
+/// What gives the processes of an untrusted checkout no SSH agent. Set rather than removed, since
+/// a tmux server or the login environment would otherwise supply one; the ssh command also
+/// overrides an `IdentityAgent` in `~/.ssh/config`, and a shell that sets the variable again.
+pub const NO_SSH_AGENT_ENV: [(&str, &str); 2] = [
+    ("SSH_AUTH_SOCK", ""),
+    ("GIT_SSH_COMMAND", "ssh -o IdentityAgent=none"),
+];
+
 /// Everything the harness needs to start or resume a session.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {

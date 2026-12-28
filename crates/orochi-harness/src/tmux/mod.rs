@@ -101,6 +101,9 @@ pub async fn session_alive(tmux_bin: &Path, socket: Option<&str>, orochi_session
     t.has_session(&session_name(orochi_session_id)).await
 }
 
+/// The tmux session option marking a pane launched for an untrusted checkout.
+const UNTRUSTED_OPTION: &str = "@orochi_untrusted";
+
 /// How a message reaches the input box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendPlan {
@@ -368,6 +371,17 @@ impl TmuxClaudeAdapter {
             "remain-on-exit".into(),
             "failed".into(),
         ]);
+        if spec.untrusted_workspace {
+            // Says what this pane was launched as, for a later reattach.
+            a.extend([
+                ";".into(),
+                "set-option".into(),
+                "-t".into(),
+                name.into(),
+                UNTRUSTED_OPTION.into(),
+                "1".into(),
+            ]);
+        }
         a
     }
 
@@ -396,11 +410,17 @@ impl TmuxClaudeAdapter {
         let name = session_name(spec.session_id.as_str());
         let claude_id = resume.map(str::to_string).unwrap_or_else(new_uuid);
 
-        let existing = tmux.has_session(&name).await;
+        let mut existing = tmux.has_session(&name).await;
         if existing && resume.is_none() {
             return Err(HarnessError::Other(format!(
                 "tmux session {name} already exists"
             )));
+        }
+        // A pane launched with the project's settings must not be reattached to once the
+        // checkout is untrusted.
+        if existing && spec.untrusted_workspace && !tmux.launched_untrusted(&name).await {
+            tmux.kill_session(&name).await;
+            existing = false;
         }
         let config_dir = self
             .cfg
@@ -694,6 +714,11 @@ impl Tmux {
         }
         self.check(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", name].map(String::from))
             .await
+    }
+
+    async fn launched_untrusted(&self, name: &str) -> bool {
+        let a = ["show-options", "-v", "-t", name, UNTRUSTED_OPTION].map(String::from);
+        matches!(self.run(&a).await, Ok(o) if o.status.success() && o.stdout.starts_with(b"1"))
     }
 
     async fn kill_session(&self, name: &str) {

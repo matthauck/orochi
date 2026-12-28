@@ -209,6 +209,20 @@ fn env_script_quotes_values_and_skips_bad_names() {
 }
 
 #[test]
+fn untrusted_workspace_marks_the_tmux_session() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let a = adapter();
+    let args =
+        |spec: &SessionSpec| a.new_session_args_with(spec, "s", &[], &[], Path::new("/run/e.env"));
+    assert!(!args(&spec).iter().any(|x| x == "@orochi_untrusted"));
+    spec.untrusted_workspace = true;
+    let marked = args(&spec);
+    assert!(marked
+        .windows(3)
+        .any(|w| w == ["s", "@orochi_untrusted", "1"]));
+}
+
+#[test]
 fn untrusted_workspace_loads_only_user_settings() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
     let mcp = Path::new("/run/s.mcp.json");

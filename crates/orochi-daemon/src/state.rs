@@ -109,6 +109,9 @@ pub struct AppState {
     /// When each repo's shared main checkout was last refreshed from origin (throttles the
     /// refresh a turn at the clone root starts).
     pub(crate) main_refreshed: Mutex<HashMap<orochi_core::RepoId, std::time::Instant>>,
+    /// The default branches the daemon fetched for itself ([`crate::trusted_default`]).
+    pub(crate) trusted_defaults:
+        Mutex<HashMap<orochi_core::RepoId, Arc<crate::trusted_default::Tracked>>>,
     /// One `PUT /api/config/pr_commands` edits config.toml at a time.
     pub(crate) config_write_lock: tokio::sync::Mutex<()>,
     /// Serializes enter/exit-worktree calls (idempotent per task).
@@ -280,6 +283,7 @@ impl AppState {
                 queue_lock: tokio::sync::Mutex::new(()),
                 main_lock: tokio::sync::Mutex::new(()),
                 main_refreshed: Mutex::new(HashMap::new()),
+                trusted_defaults: Mutex::new(HashMap::new()),
                 config_write_lock: tokio::sync::Mutex::new(()),
                 enter_lock: tokio::sync::Mutex::new(()),
                 spawn_lock: tokio::sync::Mutex::new(()),

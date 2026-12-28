@@ -48,6 +48,8 @@ pub(crate) struct Term {
     /// Its tty, as `ps -t` takes it (`ttys012`, `pts/3`).
     tty: String,
     pub cwd: PathBuf,
+    /// It was started without an SSH agent.
+    untrusted: bool,
     master: Arc<AsyncFd<OwnedFd>>,
     out: Mutex<Replay>,
     tx: broadcast::Sender<Arc<[u8]>>,
@@ -375,8 +377,14 @@ impl AppState {
         let shell = self.user_env.shell();
         let base = self.user_env.get().await;
         let repo = self.store.get_repo(&task.repo_id).await.ok();
+        let untrusted = self.untrusted(&task).await.is_some();
         let env = self
-            .task_env(task_id, repo.as_ref(), base.as_deref().map(|v| &v[..]))
+            .task_env(
+                task_id,
+                repo.as_ref(),
+                base.as_deref().map(|v| &v[..]),
+                untrusted,
+            )
             .await;
         let internal =
             |e: std::io::Error| ApiError::Internal(format!("could not start {shell}: {e}"));
@@ -403,6 +411,7 @@ impl AppState {
             pid,
             tty,
             cwd: cwd.clone(),
+            untrusted,
             master: master.clone(),
             out: Mutex::new(Replay::default()),
             tx,
@@ -509,6 +518,15 @@ impl AppState {
         if let Some(t) = t {
             tracing::info!(task = %task_id, "closing terminal");
             t.kill().await;
+        }
+    }
+
+    /// Close the task's terminal if it was started with an SSH agent.
+    pub(crate) async fn close_trusted_terminal(&self, task_id: &TaskId) {
+        // Not while one is starting: it may have been judged before the task turned untrusted.
+        let _starting = self.terminal_start.lock().await;
+        if self.terminal(task_id).is_some_and(|t| !t.untrusted) {
+            self.close_terminal(task_id).await;
         }
     }
 

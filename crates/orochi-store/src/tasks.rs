@@ -42,6 +42,15 @@ impl NewTask {
     }
 }
 
+/// See [`Store::task_trust`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TaskTrust {
+    /// The PR whose head the checkout was made from.
+    pub checkout_pr: Option<u64>,
+    /// Known to hold code from someone else's fork.
+    pub untrusted: bool,
+}
+
 /// Partial update. Outer `None` = leave unchanged; `Some(None)` = set NULL.
 #[derive(Debug, Clone, Default)]
 pub struct TaskPatch {
@@ -402,8 +411,8 @@ impl Store {
         let id = TaskId::new();
         let at = ts(&now());
         sqlx::query(
-            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at,checkout_pr)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(id.as_str())
         .bind(&new.title)
@@ -419,9 +428,69 @@ impl Store {
         .bind(&new.effort)
         .bind(&at)
         .bind(&at)
+        // A task made for a PR checks out its head; a PR linked later does not set this.
+        .bind(new.pr_number.map(|n| n as i64))
         .execute(&self.pool)
         .await?;
         self.get_task(&id).await
+    }
+
+    /// What is recorded about whose code the task's checkout holds.
+    pub async fn task_trust(&self, id: &TaskId) -> Result<TaskTrust> {
+        let row = sqlx::query("SELECT checkout_pr, untrusted FROM tasks WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))?;
+        Ok(TaskTrust {
+            checkout_pr: row
+                .try_get::<Option<i64>, _>("checkout_pr")?
+                .map(|n| n as u64),
+            untrusted: row.try_get::<i64, _>("untrusted")? != 0,
+        })
+    }
+
+    /// Record that the task's checkout was made from the head of PR `number`. The first PR
+    /// stays: a later one does not change what was checked out before.
+    pub async fn set_checkout_pr(&self, id: &TaskId, number: u64) -> Result<()> {
+        sqlx::query("UPDATE tasks SET checkout_pr = COALESCE(checkout_pr, ?1) WHERE id = ?2")
+            .bind(number as i64)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Record for good that the task's checkout holds someone else's code.
+    pub async fn set_task_untrusted(&self, id: &TaskId) -> Result<()> {
+        sqlx::query("UPDATE tasks SET untrusted = 1 WHERE id = ?")
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// True once per task: whoever gets it tells the task that it runs untrusted.
+    pub async fn claim_untrusted_note(&self, id: &TaskId) -> Result<bool> {
+        let r = sqlx::query(
+            "UPDATE tasks SET untrusted_noted = 1 WHERE id = ? AND untrusted_noted = 0",
+        )
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Whether some task of the repo checked out PR `number`.
+    pub async fn pr_is_a_checkout(&self, repo_id: &RepoId, number: u64) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tasks WHERE repo_id = ?1 AND checkout_pr = ?2",
+        )
+        .bind(repo_id.as_str())
+        .bind(number as i64)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
     }
 
     pub async fn get_task(&self, id: &TaskId) -> Result<Task> {

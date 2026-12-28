@@ -714,13 +714,14 @@ impl AppState {
                 Ok::<_, ApiError>(match task.pr_number {
                     Some(n) => {
                         let branch = self.pick_pr_branch(&task, &repo, n).await?;
+                        let checkout = self.checkout_for_pr(&task, n).await;
                         orochi_git::prepare_slot_for_pr(
                             &slot.path,
                             &branch,
                             n,
                             &repo.default_branch,
                             &cfg,
-                            crate::tasks::checkout_for(&task),
+                            checkout,
                         )
                         .await?
                     }
@@ -734,12 +735,13 @@ impl AppState {
                         if attempt > 0 {
                             branch = format!("{branch}-{}", attempt + 1);
                         }
+                        let checkout = self.checkout_for(&task).await;
                         orochi_git::prepare_slot(
                             &slot.path,
                             &branch,
                             &repo.default_branch,
                             &cfg,
-                            crate::tasks::checkout_for(&task),
+                            checkout,
                         )
                         .await?
                     }
@@ -785,6 +787,8 @@ impl AppState {
             self.publish(Event::DiffChanged {
                 task_id: task.id.clone(),
             });
+            // A session launched before the task turned untrusted must not go on as it was.
+            self.enforce_trust(&task.id).await;
             return Ok(EnteredWorktree {
                 path: canonical(&slot.path),
                 slot_name: slot.name,
@@ -844,23 +848,25 @@ impl AppState {
             };
             let prep = match (fresh, task.pr_number) {
                 (true, Some(n)) => {
+                    let checkout = self.checkout_for_pr(task, n).await;
                     orochi_git::prepare_slot_for_pr(
                         &slot.path,
                         &branch,
                         n,
                         &repo.default_branch,
                         &cfg,
-                        crate::tasks::checkout_for(task),
+                        checkout,
                     )
                     .await
                 }
                 _ => {
+                    let checkout = self.checkout_for(task).await;
                     orochi_git::prepare_slot(
                         &slot.path,
                         &branch,
                         &repo.default_branch,
                         &cfg,
-                        crate::tasks::checkout_for(task),
+                        checkout,
                     )
                     .await
                 }
@@ -1105,6 +1111,10 @@ impl AppState {
             });
         }
         let cfg = orochi_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        if let Some(task) = &task {
+            // Marks the worktree of an untrusted task, so its teardown hook does not run.
+            self.settle_trust(task, None).await;
+        }
         let unsafe_reason =
             match orochi_git::release_slot(&slot.path, &repo.default_branch, &cfg, false).await {
                 Ok(orochi_git::ReleaseOutcome::Released) => None,

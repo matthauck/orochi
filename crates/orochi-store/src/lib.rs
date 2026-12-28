@@ -41,7 +41,7 @@ pub use permissions::PermissionRecord;
 pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow, RecentForgeEvent};
 pub use rules::NewFiring;
 pub use task_delete::TaskRowCounts;
-pub use tasks::{ArchivedFilter, NewTask, TaskFilter, TaskPatch};
+pub use tasks::{ArchivedFilter, NewTask, TaskFilter, TaskPatch, TaskTrust};
 pub use usage::{DailyUsage, UsageReport};
 
 #[derive(Debug, thiserror::Error)]

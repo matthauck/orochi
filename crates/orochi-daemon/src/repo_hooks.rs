@@ -18,6 +18,7 @@
 //! print to stdout, the first JSON object wins (it carries the decision), else the texts are
 //! joined. Every failure is silent and allows.
 
+use crate::trusted_default::Snapshot;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -167,13 +168,14 @@ struct Ran {
     stderr: String,
 }
 
-async fn run_one(hook: &RepoHook, dir: &Path, payload: &str) -> Option<Ran> {
+/// Run `hook` in `dir`, with `project` as its `CLAUDE_PROJECT_DIR`.
+async fn run_one(hook: &RepoHook, dir: &Path, project: &Path, payload: &str) -> Option<Ran> {
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(&hook.command)
         .current_dir(dir)
-        .env("CLAUDE_PROJECT_DIR", dir)
+        .env("CLAUDE_PROJECT_DIR", project)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -220,13 +222,14 @@ pub async fn dispatch(event: &str, payload: &str, project_dir: Option<&Path>) ->
     let Some(settings) = read_project_settings(&dir) else {
         return Dispatched::default();
     };
-    run_event(&dir, &settings, event, &v, payload).await
+    run_event(&dir, &dir, &settings, event, &v, payload).await
 }
 
-/// Run `settings`' hooks for `event` in checkout `dir`: `v` is the payload (for matchers),
-/// `payload` its text (the hooks' stdin).
+/// Run `settings`' hooks for `event` in `dir`, with `project` as the project dir: `v` is the
+/// payload (for matchers), `payload` its text (the hooks' stdin).
 async fn run_event(
     dir: &Path,
+    project: &Path,
     settings: &Value,
     event: &str,
     v: &Value,
@@ -236,7 +239,7 @@ async fn run_event(
     let mut texts = Vec::new();
     let mut json_out: Option<String> = None;
     for hook in hooks_for(settings, event, v) {
-        let Some(ran) = run_one(&hook, dir, payload).await else {
+        let Some(ran) = run_one(&hook, dir, project, payload).await else {
             continue;
         };
         if ran.code == 2 {
@@ -268,22 +271,36 @@ async fn run_event(
 }
 
 /// The repo's hooks for a session whose harness runs none of its own (Codex): the daemon runs
-/// them. Resolved once per event from the session's current directory.
+/// them, outside the session's sandbox, so their settings and `CLAUDE_PROJECT_DIR` come from
+/// the default branch as the daemon fetched it ([`crate::trusted_default`]), never from a
+/// checkout the session can write. A hook still runs in the session's worktree: one that runs
+/// project code (a formatter, `npm run lint`, a relative script path) runs what is there.
 pub(crate) struct SessionHooks {
     dir: PathBuf,
+    project: PathBuf,
     settings: Value,
 }
 
 impl SessionHooks {
-    /// The hooks that apply to a session running in `cwd` of the clone at `clone_root`: the
-    /// settings of the checkout it is in, or `wt/main`'s (the default branch) while it is at the
-    /// clone root. `None`: no settings, or an untrusted checkout (a PR head under review).
-    pub(crate) async fn resolve(cwd: &Path, clone_root: &Path) -> Option<SessionHooks> {
+    /// The hooks of `trusted` for a session running in `cwd` of the clone at `clone_root`, to
+    /// run in the checkout the session is in, or in the trusted one while it is at the clone
+    /// root. `None`: no hooks, or an untrusted checkout (a PR head from elsewhere).
+    pub(crate) async fn resolve(
+        cwd: &Path,
+        clone_root: &Path,
+        trusted: &Snapshot,
+    ) -> Option<SessionHooks> {
+        let (project, settings) = trusted.hooks.clone()?;
         let same = |a: &Path, b: &Path| {
             a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
         };
         let dir = if same(cwd, clone_root) {
-            orochi_git::main_path(&clone_root.join("wt"))
+            if orochi_git::is_untrusted_checkout(&orochi_git::main_path(&clone_root.join("wt")))
+                .await
+            {
+                return None;
+            }
+            project.clone()
         } else {
             let out = tokio::process::Command::new("git")
                 .args(orochi_git::SAFE_GIT_ARGS)
@@ -296,13 +313,17 @@ impl SessionHooks {
                 .await
                 .ok()
                 .filter(|o| o.status.success())?;
-            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+            let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if top.as_os_str().is_empty() || orochi_git::is_untrusted_checkout(&top).await {
+                return None;
+            }
+            top
         };
-        if dir.as_os_str().is_empty() || orochi_git::is_untrusted_checkout(&dir).await {
-            return None;
-        }
-        let settings = read_project_settings(&dir)?;
-        Some(SessionHooks { dir, settings })
+        Some(SessionHooks {
+            dir,
+            project,
+            settings,
+        })
     }
 
     /// Does the repo have a hook for `event` (and the payload's matcher value)?
@@ -332,7 +353,15 @@ impl SessionHooks {
             o.extend(extra.iter().map(|(k, x)| (k.clone(), x.clone())));
         }
         let payload = v.to_string();
-        run_event(&self.dir, &self.settings, event, &v, &payload).await
+        run_event(
+            &self.dir,
+            &self.project,
+            &self.settings,
+            event,
+            &v,
+            &payload,
+        )
+        .await
     }
 }
 
@@ -353,11 +382,19 @@ impl crate::state::AppState {
         let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
             return Dispatched::default();
         };
+        if self.untrusted(&task).await.is_some() {
+            return Dispatched::default();
+        }
         let cwd = match self.store.slot_for_task(task_id).await {
             Ok(Some(slot)) => slot.path,
             _ => repo.root_path.clone(),
         };
-        let Some(hooks) = SessionHooks::resolve(&cwd, &repo.root_path).await else {
+        let Some(trusted) = self.trusted_default(&repo).await else {
+            self.note_no_trusted_default(&repo.id, task_id, session_id)
+                .await;
+            return Dispatched::default();
+        };
+        let Some(hooks) = SessionHooks::resolve(&cwd, &repo.root_path, &trusted).await else {
             return Dispatched::default();
         };
         hooks.run(event, session_id.as_str(), &cwd, fields).await

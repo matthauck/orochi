@@ -139,7 +139,9 @@ pub enum TaskKind {
 impl TaskKind {
     /// Review and triage tasks work in code someone else wrote (a PR head, possibly from a
     /// fork): the repo's setup/teardown hooks never run in their worktree, and their agent
-    /// ignores the checkout's project settings, hooks and MCP servers.
+    /// ignores the checkout's project settings, hooks and MCP servers. A task of another kind
+    /// is untrusted too when its checkout holds a PR from someone else's fork (the daemon
+    /// decides that).
     pub fn untrusted_checkout(self) -> bool {
         matches!(self, TaskKind::Review | TaskKind::Triage)
     }

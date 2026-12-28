@@ -410,3 +410,40 @@ async fn real_ssh_logs_in_through_the_task_socket() {
     );
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "logged-in");
 }
+
+/// A task with an untrusted checkout is served nothing, even over a connection made before it
+/// turned so.
+#[tokio::test]
+async fn an_untrusted_task_gets_no_key_and_no_signature() {
+    let e = setup().await;
+    let repo = orochi_core::Repo {
+        id: orochi_core::RepoId::new(),
+        name: "r".into(),
+        full_name: None,
+        root_path: "/nonexistent".into(),
+        bare_path: "/nonexistent/.bare".into(),
+        remote_url: "git@github.com:a/b".into(),
+        default_branch: "main".into(),
+        forge_id: None,
+        pool_size: 1,
+        created_at: orochi_core::now(),
+        clone: None,
+    };
+    e.state.store.insert_repo(&repo).await.unwrap();
+    let new = orochi_store::NewTask::new(repo.id, "t", orochi_core::TaskKind::Work);
+    let task = e.state.store.create_task(&new).await.unwrap();
+
+    let sock = e.state.ssh_agent_socket(&task.id).await.expect("socket");
+    e.state
+        .unlock_key(&e.key_file, "hunter2".into())
+        .await
+        .unwrap();
+    let mut c = connect(&sock).await;
+    c.extension(bind(&e.github, b"sess", false)).await.unwrap();
+    assert_eq!(c.request_identities().await.unwrap().len(), 1);
+    c.sign(sign_req(&e.key, login_data(b"sess"))).await.unwrap();
+
+    e.state.store.set_task_untrusted(&task.id).await.unwrap();
+    assert!(c.request_identities().await.unwrap().is_empty());
+    assert!(c.sign(sign_req(&e.key, login_data(b"sess"))).await.is_err());
+}
