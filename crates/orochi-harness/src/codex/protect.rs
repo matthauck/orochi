@@ -122,13 +122,30 @@ fn lexical(p: &Path) -> PathBuf {
     out
 }
 
-/// The real path of `p`: its longest existing ancestor canonicalised, the rest appended.
-fn canonical_prefix(p: &Path) -> Option<PathBuf> {
+/// The real path of `p`: its longest existing ancestor canonicalised, the rest appended. A
+/// symlink whose target does not exist is followed too, since writing through it creates the
+/// target. `None`: it cannot be told (a link loop, something there that cannot be resolved).
+pub(crate) fn canonical_prefix(p: &Path) -> Option<PathBuf> {
+    resolve(p, 0)
+}
+
+fn resolve(p: &Path, links: u32) -> Option<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut tail = Vec::new();
     let mut cur = p;
     loop {
         if let Ok(real) = std::fs::canonicalize(cur) {
             return Some(tail.iter().rev().fold(real, |acc, t| acc.join(t)));
+        }
+        match cur.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() && links < 40 => {
+                let target = std::fs::read_link(cur).ok()?;
+                let mut full = cur.parent()?.join(target);
+                full.extend(tail.iter().rev());
+                return resolve(&full, links + 1);
+            }
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+            _ => return None,
         }
         tail.push(cur.file_name()?.to_owned());
         cur = cur.parent()?;
@@ -376,6 +393,9 @@ mod tests {
         let cwd = root.join("wt/01");
         assert!(m.matches(&cwd, "link/repo.toml"));
         assert!(!m.matches(&cwd, "src/repo.toml"));
+        // A link to a protected file that does not exist yet.
+        std::os::unix::fs::symlink(root.join(".orochi/new"), root.join("wt/01/dangling")).unwrap();
+        assert!(m.matches(&cwd, "dangling"));
     }
 
     #[test]

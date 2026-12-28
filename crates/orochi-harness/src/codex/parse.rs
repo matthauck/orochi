@@ -2,7 +2,7 @@
 
 use super::cmdpolicy::{asks_for_escalation, CommandPolicy, Verdict};
 use super::pricing;
-use super::protect::Protected;
+use super::protect::{canonical_prefix, Protected};
 use crate::types::{result_summary, HarnessEvent, PermissionReply};
 use orochi_core::{
     Decision, LimitWindow, PlanLimits, SubWorkEvent, SubWorkKind, SubWorkStatus, Usage,
@@ -781,12 +781,14 @@ fn str_of(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
 
+/// Every path the changes touch: each file, and where a moved one goes.
 fn change_paths(changes: &Value) -> Vec<String> {
     changes
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| c["path"].as_str().map(String::from))
+        .flat_map(|c| [&c["path"], &c["kind"]["move_path"]])
+        .filter_map(|p| p.as_str().map(String::from))
         .collect()
 }
 
@@ -835,12 +837,18 @@ fn error_message(e: &Value) -> String {
     }
 }
 
+/// Is `path` inside the session's workspace `cwd`, both as written and where it really leads?
+/// Symlinks are followed, so a link in the workspace does not bring what it points at with it.
+/// `cwd` may itself be reached through a link (macOS `/tmp`). `..` is refused outright.
 fn inside_cwd(cwd: &Path, path: &str) -> bool {
     let p = Path::new(path);
-    // Lexical check: `..` components are refused outright.
-    p.is_absolute()
-        && p.starts_with(cwd)
-        && !p.components().any(|c| c == std::path::Component::ParentDir)
+    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
+    }
+    let (Some(root), Some(real)) = (canonical_prefix(cwd), canonical_prefix(p)) else {
+        return false;
+    };
+    (p.starts_with(cwd) || p.starts_with(&root)) && real.starts_with(&root)
 }
 
 /// The command as the model wrote it: Codex runs `bash -lc "<cmd>"`, and when its parse of
@@ -1204,6 +1212,71 @@ mod tests {
         let out = file_change(&mut tr, &["/r/.orochi/AGENTS.md"]);
         assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
             if result == &json!({"decision": "decline"})));
+    }
+
+    #[test]
+    fn acceptedits_follows_links_out_of_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(t.path()).unwrap();
+        let (ws, out) = (root.join("ws"), root.join("out"));
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("there"), "").unwrap();
+        symlink(&out, ws.join("dir")).unwrap();
+        symlink(out.join("there"), ws.join("file")).unwrap();
+        symlink(out.join("not-yet"), ws.join("dangling")).unwrap();
+        symlink("../out/not-yet", ws.join("dangling-rel")).unwrap();
+        symlink(ws.join("src"), ws.join("within")).unwrap();
+        // The session may reach its workspace through a link too.
+        let cwd = root.join("cwd");
+        symlink(&ws, &cwd).unwrap();
+        for base in [&ws, &cwd] {
+            for ok in ["a.rs", "src/a.rs", "new/dir/a.rs", "within/a.rs"] {
+                let p = base.join(ok);
+                assert!(inside_cwd(&cwd, p.to_str().unwrap()), "{p:?}");
+            }
+            for no in [
+                "dir/a.rs",
+                "dir/new/a.rs",
+                "file",
+                "dangling",
+                "dangling-rel",
+            ] {
+                let p = base.join(no);
+                assert!(!inside_cwd(&cwd, p.to_str().unwrap()), "{p:?}");
+            }
+        }
+        assert!(!inside_cwd(&cwd, out.join("a").to_str().unwrap()));
+        assert!(!inside_cwd(&cwd, "src/a.rs"));
+    }
+
+    #[test]
+    fn a_move_is_judged_by_where_it_goes_too() {
+        let change = |to: &str| {
+            json!([{"path": "/r/wt/01/a.rs", "diff": "",
+                "kind": {"type": "update", "move_path": to}}])
+        };
+        let ask = |tr: &mut Translator, to: &str| {
+            tr.handle(&json!({"method": "item/started", "params": {"item": {
+                "type": "fileChange", "id": "i1", "changes": change(to),
+                "status": "inProgress"}}}));
+            tr.handle(
+                &json!({"id": 7, "method": "item/fileChange/requestApproval",
+                "params": {"itemId": "i1", "threadId": "t", "turnId": "u", "grantRoot": null}}),
+            )
+        };
+        let out = ask(&mut translator(true, &["/r/.orochi/**"]), "/r/.orochi/x");
+        assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
+            if result == &json!({"decision": "decline"})));
+        let out = ask(&mut translator(true, &[]), "/elsewhere/a.rs");
+        assert!(matches!(
+            out.first(),
+            Some(Out::Event(HarnessEvent::PermissionRequest { .. }))
+        ));
+        let out = ask(&mut translator(true, &[]), "/r/wt/01/b.rs");
+        assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
+            if result == &json!({"decision": "accept"})));
     }
 
     #[test]

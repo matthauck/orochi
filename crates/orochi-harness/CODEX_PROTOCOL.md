@@ -50,7 +50,7 @@ when the text starts with `/<skill name>`.
 | mode | approvalPolicy | sandbox | approvalsReviewer | notes |
 |---|---|---|---|---|
 | `manual` (`default`) | `untrusted` | workspace-write | user | asks before anything but known-safe reads |
-| `acceptEdits` | `on-request` | workspace-write | user | in-cwd `fileChange` approvals answered `accept` by the adapter |
+| `acceptEdits` | `on-request` | workspace-write | user | in-cwd `fileChange` approvals answered `accept` by the adapter (every path, a move's destination included, must lie in the cwd both as written and after following symlinks) |
 | `auto` | `on-request` | workspace-write | `auto_review` | Codex's risk-reviewing subagent decides escalations |
 | `dontAsk` | `never` | workspace-write | user | never asks; sandbox failures just fail |
 | `bypassPermissions` | `never` | danger-full-access | user | |
