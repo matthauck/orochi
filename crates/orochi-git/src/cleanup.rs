@@ -82,6 +82,7 @@ pub async fn assess_branch(
             "--not",
             "--remotes",
             crate::slot::PR_HEADS_GLOB,
+            crate::seed::SEED_GLOB,
         ],
     )
     .await?;
@@ -197,6 +198,7 @@ pub async fn branch_merge_state(
             "--not",
             "--remotes",
             crate::slot::PR_HEADS_GLOB,
+            crate::seed::SEED_GLOB,
         ],
     )
     .await?;
@@ -354,6 +356,7 @@ pub async fn stale_branches(
             "--not",
             "--remotes",
             crate::slot::PR_HEADS_GLOB,
+            crate::seed::SEED_GLOB,
         ],
     )
     .await?;

@@ -11,6 +11,7 @@ mod pool;
 mod push;
 mod relocate;
 mod repo;
+mod seed;
 mod slot;
 mod snapshot;
 mod url;
@@ -45,6 +46,7 @@ pub use repo::{
     plan_repo, plan_repo_flat, upstream_branch, worktree_heads, CloneProgress, CloneStep, Hooks,
     RepoBazel, RepoConfig, RepoInfo, RepoJobserver, RepoLayout, SlotInfo, REFSPEC,
 };
+pub use seed::awaits_first_push;
 pub use slot::{
     base_branch_exists, base_branches, fetch, fetch_pr_head, is_untrusted_checkout, live_base,
     merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr, refresh_slot_to_pr_head,

@@ -72,10 +72,11 @@ pub async fn branch_head(slot: &Path, branch: &str) -> Result<String> {
 }
 
 /// Number of commits on `HEAD` not on `origin/<default_branch>` (local refs only, no fetch).
-/// Errors when the remote-tracking ref does not exist.
+/// Counts from the seed while an empty remote has no such branch; errors when neither exists.
 pub async fn commits_ahead_of_default(slot: &Path, default_branch: &str) -> Result<u32> {
     check_branch(default_branch)?;
-    let range = format!("refs/remotes/origin/{default_branch}..HEAD");
+    let base = crate::seed::start_ref(slot, default_branch).await?;
+    let range = format!("{base}..HEAD");
     Ok(run(slot, &["rev-list", "--count", &range])
         .await?
         .trim()
@@ -92,7 +93,7 @@ pub async fn push_summary(slot: &Path, branch: &str, default_branch: &str) -> Re
     let base_ref = if succeeds(slot, &["rev-parse", "--verify", "--quiet", &remote_branch]).await? {
         remote_branch
     } else {
-        format!("refs/remotes/origin/{default_branch}")
+        crate::seed::start_ref(slot, default_branch).await?
     };
     let base = base_ref.trim_start_matches("refs/remotes/").to_string();
     let range = format!("{base_ref}..{head_sha}");

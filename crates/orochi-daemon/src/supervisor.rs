@@ -302,6 +302,16 @@ impl AppState {
             tools,
             crate::worktrees::DAEMON_ACCESS_PROMPT
         ));
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        if orochi_git::awaits_first_push(&repo.bare_path, &repo.default_branch)
+            .await
+            .unwrap_or(false)
+        {
+            if let Some(s) = spec.append_system_prompt.as_mut() {
+                s.push_str("\n\n");
+                s.push_str(&crate::worktrees::empty_remote_prompt(&repo.default_branch));
+            }
+        }
         if task.pr_number.is_some() {
             // The first message is just `Review this PR: <url>`; the standing guidance for
             // forge text lives here instead.

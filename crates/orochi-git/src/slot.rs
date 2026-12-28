@@ -3,6 +3,7 @@
 use crate::cmd::{run, run_hook, succeeds};
 use crate::error::{GitError, Result};
 use crate::repo::RepoConfig;
+use crate::seed::{start_ref, SEED_REF};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -198,7 +199,7 @@ pub async fn prepare_slot(
         // Offline is survivable as long as origin/<default> already exists.
         tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
     }
-    let origin_default = format!("refs/remotes/origin/{default_branch}");
+    let start = start_ref(slot_path, default_branch).await?;
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     let force: &[&str] = if is_unchecked(slot_path).await {
@@ -214,7 +215,7 @@ pub async fn prepare_slot(
     } else {
         let mut args = vec!["switch"];
         args.extend(force);
-        args.extend(["--no-track", "-C", branch, origin_default.as_str()]);
+        args.extend(["--no-track", "-C", branch, start.as_str()]);
         run(slot_path, &args).await?;
     }
     let base_commit = merge_base(slot_path, branch, default_branch).await?;
@@ -379,7 +380,13 @@ pub async fn fetch(dir: &Path) -> Result<()> {
 pub async fn merge_base(dir: &Path, branch: &str, default_branch: &str) -> Result<String> {
     let origin_default = format!("refs/remotes/origin/{default_branch}");
     let local = format!("refs/heads/{branch}");
-    run(dir, &["merge-base", &local, &origin_default]).await
+    match run(dir, &["merge-base", &local, &origin_default]).await {
+        Ok(b) => Ok(b),
+        // Cut from the seed of an empty clone, with nothing (or unrelated history) on origin.
+        Err(e) => run(dir, &["merge-base", &local, SEED_REF])
+            .await
+            .map_err(|_| e),
+    }
 }
 
 /// The live base of a worktree: the newest of merge-base(HEAD, origin/<default>) and
@@ -406,7 +413,10 @@ pub async fn live_base(dir: &Path, default_branch: &str) -> Result<String> {
             }
         }
         (Ok(x), Err(_)) | (Err(_), Ok(x)) => Ok(x),
-        (Err(e), Err(_)) => Err(e),
+        // Cut from the seed of an empty clone; origin's history is unrelated.
+        (Err(e), Err(_)) => run(dir, &["merge-base", "HEAD", SEED_REF])
+            .await
+            .map_err(|_| e),
     }
 }
 
@@ -496,6 +506,7 @@ pub async fn slot_status(slot_path: &Path) -> Result<SlotStatus> {
                 "--not",
                 "--remotes",
                 PR_HEADS_GLOB,
+                crate::seed::SEED_GLOB,
             ],
         )
         .await?
@@ -593,15 +604,11 @@ pub async fn release_slot(
             tracing::warn!(error = %e, "teardown failed; continuing (forced)");
         }
     }
-    let origin_default = format!("refs/remotes/origin/{default_branch}");
-    let have_origin = succeeds(
-        slot_path,
-        &["rev-parse", "--verify", "--quiet", &origin_default],
-    )
-    .await?;
+    let start = start_ref(slot_path, default_branch).await?;
+    let have_start = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &start]).await?;
     let mut args = vec!["switch", "--detach", "--discard-changes"];
-    if have_origin {
-        args.push(&origin_default);
+    if have_start {
+        args.push(&start);
     }
     run(slot_path, &args).await?;
     let excludes: Vec<String> = config
