@@ -277,7 +277,7 @@ async fn whoami_reports_the_caller() {
 async fn mobile_is_denied_the_dangerous_routes() {
     let e = setup(|_| {}).await;
     let (_, tok) = e.mint("ios", "mobile").await;
-    let cases: [(&str, &str, Option<Value>); 13] = [
+    let cases: [(&str, &str, Option<Value>); 15] = [
         ("POST", "/api/claude/auth/login", Some(json!({}))),
         (
             "POST",
@@ -299,6 +299,8 @@ async fn mobile_is_denied_the_dangerous_routes() {
         ("POST", "/api/config/reload", None),
         ("POST", "/api/shutdown", None),
         ("POST", "/api/drain", None),
+        ("POST", "/api/worktrees/prune", None),
+        ("POST", "/api/worktrees/prune?dry_run=true", None),
     ];
     for (m, p, b) in cases {
         let (st, v) = e.req(&tok, m, p, b).await;
