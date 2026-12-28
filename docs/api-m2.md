@@ -51,7 +51,7 @@ Request:
 { "anchor": { "snapshot": "live", "turn": null, "path": "src/a.rs", "start_line": 14, "end_line": 16, "side": "new" },
   "quote": ["...", "...", "..."], "body": "text", "reply_to": null }
 ```
-`reply_to` optional. Creates a `pending` comment. `400` if `body` is blank, `start_line < 1`, `end_line < start_line`, `quote.length != end_line - start_line + 1`, or `side` invalid; `404` unknown task or `reply_to`.
+`reply_to` optional. Creates a `pending` comment. `400` if `body` is blank, `start_line < 1`, `end_line < start_line`, `quote.length != end_line - start_line + 1`, the comment is on more than 10000 lines, or `side` invalid; `404` unknown task or `reply_to`.
 
 On a report item, send `{ "report_item": "<item id>", "body": "text", "reply_to": null }` instead (no `anchor` or `quote`: the server fills them in). `400` when both or neither of `anchor`/`quote` and `report_item` are given, or when `reply_to` is a comment on something else (a reply stays on its thread's item or lines); `404` unknown item.
 `201` -> `Comment`. Emits `comment_created`.
@@ -153,7 +153,7 @@ Users reply back with the ordinary `POST /api/tasks/:id/comments` (`reply_to` = 
 Evaluated by the server whenever a new snapshot (turn) is created (`turn_snapshotted`), for every comment that is not deleted, against the file at `anchor.path` in the **latest snapshot**. Comments whose `side` is `old` are never re-anchored (the old side is the base, which does not change): `current_*` = original, `outdated = false`, `lines_changed_since_sent = false`.
 
 For `side == "new"`:
-1. Re-anchor by quote search: find all positions where `quote` occurs as a contiguous block of lines (same trailing-whitespace-trimmed comparison). If none: `current_start_line = current_end_line = null`, `outdated = true`. Otherwise choose the occurrence whose start is nearest to `anchor.start_line` (ties: the earlier one) and set `current_start_line`/`current_end_line` to it; `outdated = false`. An unchanged position yields `current_* == anchor lines`. A missing file counts as "quote not found".
+1. Re-anchor by quote search: find all positions where `quote` occurs as a contiguous block of lines (same trailing-whitespace-trimmed comparison). If none: `current_start_line = current_end_line = null`, `outdated = true`. Otherwise choose the occurrence whose start is nearest to `anchor.start_line` (ties: the earlier one) and set `current_start_line`/`current_end_line` to it; `outdated = false`. An unchanged position yields `current_* == anchor lines`. A missing file counts as "quote not found". A file over 16 MiB is not read: its comments keep the values they had.
 2. `lines_changed_since_sent` = status is `sent`/`resolved` AND latest snapshot `n >= sent_in_turn` AND `outdated`. (A quote that merely shifted is NOT "changed": it has new `current_*` lines.)
 3. If anything computed differs from the stored values, emit `comment_updated`.
 

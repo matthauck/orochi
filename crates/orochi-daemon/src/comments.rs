@@ -3,7 +3,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orochi_core::comment::{
-    compose_message, evaluate_comment, normalize_reactions, report_anchor, Comment,
+    compose_message, evaluate_comment, normalize_reactions, report_anchor, Comment, QUOTE_MAX_LINES,
 };
 use orochi_core::{
     now, CommentAnchor, CommentAuthor, CommentId, CommentSide, CommentStatus, Event, ReportItemId,
@@ -65,6 +65,11 @@ impl AppState {
                     return Err(ApiError::BadRequest(
                         "end_line must be >= start_line".into(),
                     ));
+                }
+                if a.end_line - a.start_line >= QUOTE_MAX_LINES {
+                    return Err(ApiError::BadRequest(format!(
+                        "a comment can be on at most {QUOTE_MAX_LINES} lines; select fewer"
+                    )));
                 }
                 if quote.len() != (a.end_line - a.start_line + 1) as usize {
                     return Err(ApiError::BadRequest(

@@ -2103,6 +2103,15 @@ async fn comments_flow() {
         let (st, r) = e.post(&base, b).await;
         assert_eq!(st, 400, "{r}");
     }
+    let huge = vec!["x"; 10_001];
+    let (st, r) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("code.txt", 1, 10_001, "new"), "quote": huge, "body": "b"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{r}");
+    assert!(r.to_string().contains("at most 10000 lines"), "{r}");
     let (st, _) = e
         .post(
             &base,
