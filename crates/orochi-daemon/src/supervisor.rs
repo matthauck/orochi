@@ -1031,25 +1031,10 @@ impl AppState {
         }
         let began = Instant::now();
         let handle = self.ensure_session(task_id).await?;
-        // The repo's UserPromptSubmit hooks (a harness that runs none itself): exit 2 refuses a
-        // message a user typed, with the hook's stderr as the reason. Rule and task messages
-        // are not prompts.
-        if handle.repo_hooks && !hold_for_drain && shown.notice.is_none() {
-            let d = self
-                .run_repo_hook(
-                    task_id,
-                    &handle.session_id,
-                    "UserPromptSubmit",
-                    json!({"prompt": text}),
-                )
-                .await;
-            if d.code == 2 {
-                let why = d.stderr.trim();
-                return Err(ApiError::BadRequest(if why.is_empty() {
-                    "blocked by the repository's UserPromptSubmit hook".into()
-                } else {
-                    format!("blocked by the repository's UserPromptSubmit hook: {why}")
-                }));
+        // Rule and task messages are not prompts.
+        if !hold_for_drain && shown.notice.is_none() {
+            if let Some(why) = self.prompt_refusal(task_id, &handle, &text).await {
+                return Err(ApiError::BadRequest(why));
             }
         }
         self.check_still_wanted(task_id, &shown)?;
@@ -1145,6 +1130,37 @@ impl AppState {
             );
         }
         out.map(|queued| (queued, entry))
+    }
+
+    /// Why the repo's `UserPromptSubmit` hooks refuse a message a user typed (`None`: they let
+    /// it through). Only for a harness that runs no hooks itself: exit 2 refuses, with the
+    /// hook's stderr as the reason.
+    pub(crate) async fn prompt_refusal(
+        &self,
+        task_id: &TaskId,
+        handle: &SessionHandle,
+        text: &str,
+    ) -> Option<String> {
+        if !handle.repo_hooks {
+            return None;
+        }
+        let d = self
+            .run_repo_hook(
+                task_id,
+                &handle.session_id,
+                "UserPromptSubmit",
+                json!({"prompt": text}),
+            )
+            .await;
+        if d.code != 2 {
+            return None;
+        }
+        let why = d.stderr.trim();
+        Some(if why.is_empty() {
+            "blocked by the repository's UserPromptSubmit hook".into()
+        } else {
+            format!("blocked by the repository's UserPromptSubmit hook: {why}")
+        })
     }
 
     /// Refuse an auto-resume's message once its wait is cancelled.
@@ -1661,23 +1677,8 @@ impl AppState {
         seq: u64,
     ) -> ApiResult<TranscriptEntry> {
         self.store.get_task(task_id).await?;
-        // Scheduled for a usage-window reset: "send now" hands it over at once instead. It is
-        // no longer scheduled: an ordinary queued message until it is delivered.
-        if let Some(item) = self.take_deferred(task_id, seq) {
-            if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
-                if let TranscriptKind::UserMessage { deliver_at, .. } = &mut e.kind {
-                    *deliver_at = None;
-                }
-                match self.store.upsert_transcript(&e).await {
-                    Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
-                    Err(err) => tracing::warn!(error = %err, "unscheduling a message failed"),
-                }
-            }
-            lock(&self.pre_held)
-                .entry(task_id.clone())
-                .or_default()
-                .push(item);
-            self.clone().deliver_pre_held(task_id.clone()).await;
+        // Scheduled for a usage-window reset: "send now" hands it over at once instead.
+        if self.release_deferred(task_id, seq).await? {
             return self
                 .store
                 .get_transcript_entry(task_id, seq)

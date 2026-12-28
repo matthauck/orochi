@@ -10469,6 +10469,88 @@ async fn a_user_prompt_submit_hook_can_block_a_codex_message() {
     assert_eq!(p["prompt"], "something fine");
 }
 
+/// A scheduled message passes the same hook as one sent now, both when it is sent early and
+/// when its time comes.
+#[tokio::test]
+async fn a_user_prompt_submit_hook_checks_scheduled_messages() {
+    use orochi_core::{LimitWindow, PlanLimits, TranscriptKind, Vendor};
+    let (e, codex, tid, _, _) =
+        repo_hooks_task(false, Some("gpt-5.5"), &["UserPromptSubmit"], false).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "ok\norochi-status: idle \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let now = orochi_core::now();
+    let limits = PlanLimits {
+        five_hour: Some(LimitWindow {
+            utilization: 0.9,
+            resets_at: now + chrono::Duration::minutes(10),
+            status: "allowed".into(),
+            duration_mins: None,
+        }),
+        seven_day: None,
+        windows: vec![],
+        using_overage: false,
+        updated_at: now,
+    };
+    e.store
+        .set_plan_limits_for(Vendor::OpenAi, &limits)
+        .await
+        .unwrap();
+
+    // Sent early: refused like a message sent now, and no longer scheduled.
+    let url = format!("/api/tasks/{tid}/messages");
+    let (st, v) = e
+        .post(
+            &url,
+            json!({"text": "do the forbidden thing", "at_reset": true}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    let seq = v["entry"]["seq"].as_u64().unwrap();
+    let (st, v) = e.post(&format!("{url}/{seq}/steer"), json!({})).await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("no forbidden words"), "{v}");
+
+    // At its time: withdrawn, with the reason in the transcript.
+    e.store
+        .append_transcript(
+            &TaskId(tid.clone()),
+            None,
+            TranscriptKind::UserMessage {
+                text: "also forbidden".into(),
+                queued: true,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+                pasted: vec![],
+                notice: None,
+                from_task: None,
+                deliver_at: Some(now - chrono::Duration::minutes(5)),
+            },
+        )
+        .await
+        .unwrap();
+    e.state.restore_deferred().await;
+    wait_for("the refusal to be noted", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr.to_string()
+            .contains("The scheduled message was not sent")
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1, "{:?}", codex.sent());
+    assert!(transcript_users(&e, &tid)
+        .await
+        .iter()
+        .filter(|u| u["text"].as_str().is_some_and(|t| t.contains("forbidden")))
+        .all(|u| u["withdrawn"] == true));
+    assert!(e.store.scheduled_messages().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_pre_tool_use_hook_decides_a_codex_approval() {
     let (e, codex, tid, marks, _) =

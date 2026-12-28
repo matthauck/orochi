@@ -13,7 +13,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
 use orochi_core::limits::{limit_check_at, LIMIT_GRACE};
-use orochi_core::transcript::WithdrawReason;
+use orochi_core::transcript::{SystemLevel, WithdrawReason};
 use orochi_core::{Event, TaskId, Timestamp, TranscriptEntry, TranscriptKind};
 use std::sync::Arc;
 
@@ -155,25 +155,86 @@ impl AppState {
                     None => break,
                 }
             }
-            let Some(item) = self.take_deferred(&task_id, seq) else {
-                return;
-            };
             let live = matches!(
                 self.store.get_task(&task_id).await,
                 Ok(t) if t.done_at.is_none() && t.archived_at.is_none()
             );
             if !live {
-                self.withdraw_entries(&task_id, vec![item], WithdrawReason::SessionEnded)
-                    .await;
-                self.emit_task_updated_quiet(&task_id).await;
+                if let Some(item) = self.take_deferred(&task_id, seq) {
+                    self.withdraw_entries(&task_id, vec![item], WithdrawReason::SessionEnded)
+                        .await;
+                    self.emit_task_updated_quiet(&task_id).await;
+                }
                 return;
             }
             tracing::info!(%task_id, seq, "usage window reset: sending the scheduled message");
-            lock(&self.pre_held)
-                .entry(task_id.clone())
-                .or_default()
-                .push(item);
-            self.deliver_pre_held(task_id).await;
+            if let Err(e) = self.release_deferred(&task_id, seq).await {
+                tracing::warn!(%task_id, seq, error = %e, "the scheduled message was refused");
+                self.system_note(
+                    &task_id,
+                    None,
+                    SystemLevel::Warning,
+                    format!("The scheduled message was not sent: {e}"),
+                )
+                .await;
+            }
         })
+    }
+
+    /// Hand a scheduled message to the task's session now: like a message sent now, it first
+    /// passes the repo's `UserPromptSubmit` hooks. It stops being scheduled and is queued until
+    /// delivered. False when it is not scheduled (any more). A message the hooks refuse is
+    /// withdrawn (the text goes back to the user) and returned as the error.
+    pub(crate) async fn release_deferred(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        seq: u64,
+    ) -> ApiResult<bool> {
+        let Some(text) = lock(&self.deferred)
+            .get(task_id)
+            .and_then(|l| l.iter().find(|(s, _)| *s == seq))
+            .map(|(_, t)| t.clone())
+        else {
+            return Ok(false);
+        };
+        let refusal = match self.ensure_session(task_id).await {
+            Ok(handle) => self.prompt_refusal(task_id, &handle, &text).await,
+            Err(e) => {
+                // No session, no hooks to ask: not delivered, as for any message.
+                tracing::warn!(%task_id, seq, error = %e, "no session for a scheduled message");
+                if let Some(item) = self.take_deferred(task_id, seq) {
+                    self.withdraw_entries(task_id, vec![item], WithdrawReason::SessionEnded)
+                        .await;
+                    self.emit_task_updated_quiet(task_id).await;
+                }
+                return Ok(true);
+            }
+        };
+        // Withdrawn, or released by someone else, meanwhile.
+        let Some(item) = self.take_deferred(task_id, seq) else {
+            return Ok(false);
+        };
+        if let Some(why) = refusal {
+            self.withdraw_entries(task_id, vec![item], WithdrawReason::Withdraw)
+                .await;
+            self.emit_task_updated_quiet(task_id).await;
+            return Err(ApiError::BadRequest(why));
+        }
+        if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
+            if let TranscriptKind::UserMessage { deliver_at, .. } = &mut e.kind {
+                if deliver_at.take().is_some() {
+                    match self.store.upsert_transcript(&e).await {
+                        Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                        Err(err) => tracing::warn!(error = %err, "unscheduling a message failed"),
+                    }
+                }
+            }
+        }
+        lock(&self.pre_held)
+            .entry(task_id.clone())
+            .or_default()
+            .push(item);
+        self.clone().deliver_pre_held(task_id.clone()).await;
+        Ok(true)
     }
 }
