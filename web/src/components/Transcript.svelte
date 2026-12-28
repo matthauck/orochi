@@ -575,8 +575,10 @@
 
 <style>
   .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; --col: 780px; }
-  .scroll { flex: 1; overflow-y: auto; padding: var(--sp-5) var(--sp-4) var(--sp-4); }
-  .col { max-width: var(--col); margin: 0 auto; display: flex; flex-direction: column; gap: var(--sp-4); }
+  /* Never scrolls sideways: wide content wraps or scrolls in its own box, and .col clips the rest. `clip` rather than
+     `hidden`, which scrollIntoView can still shift. The side padding is on .col so focus rings have room inside the clip. */
+  .scroll { --pad: var(--sp-4); flex: 1; overflow-y: auto; padding: var(--sp-5) 0 var(--sp-4); }
+  .col { max-width: calc(var(--col) + 2 * var(--pad)); margin: 0 auto; padding: 0 var(--pad); overflow-x: clip; display: flex; flex-direction: column; gap: var(--sp-4); }
   .empty { color: var(--fg-faint); text-align: center; padding: var(--sp-6) var(--sp-4); }
 
   /* you: a quiet tinted block with an accent rail */
@@ -647,7 +649,8 @@
   .paste { display: block; margin: var(--sp-1) 0; }
   .paste:first-child { margin-top: 0; }
   .paste:last-child { margin-bottom: 0; }
-  .pasteTag { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; font: inherit; font-size: var(--fs-sm); color: var(--fg-dim); background: var(--ctl); border: 1px solid var(--border); border-radius: var(--r-pill); cursor: pointer; vertical-align: baseline; white-space: nowrap; }
+  .pasteTag { max-width: 100%; display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; font: inherit; font-size: var(--fs-sm); color: var(--fg-dim); background: var(--ctl); border: 1px solid var(--border); border-radius: var(--r-pill); cursor: pointer; vertical-align: baseline; white-space: nowrap; }
+  .pasteTag .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pasteTag:hover { color: var(--fg); border-color: var(--accent); }
   .pasteTag .caret { font-size: 0.8em; transition: transform 120ms; }
   .paste.open .caret { transform: rotate(90deg); }
@@ -681,7 +684,7 @@
   .md :global(blockquote) { margin: 0 0 0.8em; padding: 0 var(--sp-3); border-left: 3px solid var(--border-strong); color: var(--fg-dim); }
   .md :global(a) { color: var(--accent); }
   .md :global(hr) { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
-  .md :global(table) { border-collapse: collapse; font-family: var(--sans); font-size: var(--fs-sm); margin: 0 0 0.9em; }
+  .md :global(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-family: var(--sans); font-size: var(--fs-sm); margin: 0 0 0.9em; }
   .md :global(th), .md :global(td) { border: 1px solid var(--border); padding: 3px 10px; text-align: left; }
   .md :global(th) { background: var(--bg-sunk); }
   .cursor { color: var(--accent); animation: blink 1s steps(2) infinite; }
@@ -789,12 +792,12 @@
   .phead { display: flex; gap: var(--sp-2); align-items: baseline; margin-bottom: var(--sp-2); }
   .pbtns { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
   .pbtns kbd { margin-left: 4px; }
-  .sys { font-size: var(--fs-xs); color: var(--fg-faint); text-align: center; }
+  .sys { overflow-wrap: anywhere; font-size: var(--fs-xs); color: var(--fg-faint); text-align: center; }
   /* orochi's own messages to the agent: one quiet line, opens to the full text */
   .notice { display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .nhead { background: none; border: 0; padding: 0; font: inherit; font-size: var(--fs-xs); color: var(--fg-faint); cursor: pointer; }
   .nhead:hover { color: var(--fg-dim); }
-  .ntext { max-width: 100%; font-size: var(--fs-sm); color: var(--fg-dim); white-space: pre-wrap; padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border-strong); border-radius: var(--r-lg); background: var(--ctl); }
+  .ntext { max-width: 100%; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--fg-dim); white-space: pre-wrap; padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border-strong); border-radius: var(--r-lg); background: var(--ctl); }
   .callout { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-3); border-radius: var(--r-lg); border: 0; border-left: 3px solid; font-size: var(--fs-sm); }
   .callout.error { background: var(--err-soft); border-color: var(--err); color: var(--err); }
   .callout.warning { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
@@ -808,7 +811,7 @@
     .activity .spin { border-top-color: var(--accent); border-right-color: var(--accent); }
   }
   @media (max-width: 800px) {
-    .scroll { padding: var(--sp-3); }
+    .scroll { --pad: var(--sp-3); padding: var(--sp-3) 0; }
     .pbtns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
     .pbtns kbd { display: none; }
   }
