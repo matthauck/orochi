@@ -17,7 +17,7 @@ orochi runs coding agents on your machine. Read this before pointing it at code 
 
 ## Pull request review tasks
 
-Review tasks check out other people's code. They ignore the PR's own project Claude settings, hooks and MCP servers, and don't run setup hooks. The review agent can still run the PR's code (tests, builds) if the classifier allows it, and that code runs as you. Review untrusted PRs accordingly.
+Review tasks check out other people's code. They ignore the PR's own project Claude settings, hooks and MCP servers, and don't run setup hooks. The mark saying a worktree holds such code is kept where an agent's file tools and Codex's sandbox cannot write it, and a checkout that git cannot read is treated as untrusted. The review agent can still run the PR's code (tests, builds) if the classifier allows it, and that code runs as you. Review untrusted PRs accordingly.
 
 ## Untrusted repositories
 

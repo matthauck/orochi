@@ -457,8 +457,13 @@ pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
 /// writable (see [`clone_write_dirs`]) except the files that run code or redirect git: its
 /// `config` (hooksPath, sshCommand, aliases, filters), `hooks/`, `info/attributes` and each
 /// worktree's `config.worktree`, plus the slot metadata only `git worktree` writes (`gitdir`,
-/// `commondir`, `locked`). Unlike claude's file-tool rules, these also bind commands.
+/// `commondir`, `locked`), and the marks of slots holding untrusted code (see
+/// [`orochi_git::UNTRUSTED_MARKER`]). Unlike claude's file-tool rules, these also bind
+/// commands. Creates what the list names and may be missing
+/// ([`create_codex_protected_placeholders`]).
 pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
+    create_codex_protected_placeholders(root);
+    let mark = orochi_git::UNTRUSTED_MARKER;
     clone_edit_protected_paths(root)
         .into_iter()
         .filter(|p| !p.ends_with("/.bare/**"))
@@ -476,9 +481,27 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
                 format!("{r}/.bare/worktrees/*/gitdir"),
                 format!("{r}/.bare/worktrees/*/commondir"),
                 format!("{r}/.bare/worktrees/*/locked"),
+                format!("{r}/.bare/{mark}/**"),
+                // Where earlier versions put a slot's mark.
+                format!("{r}/.bare/worktrees/*/{mark}"),
             ]
         }))
         .collect()
+}
+
+/// On Linux the Codex sandbox lists only paths that exist, so a protected path that is missing
+/// could be created from inside it. Make the ones that matter exist, empty, before a session
+/// starts. Best effort, and only in a clone (`<root>/.bare`).
+fn create_codex_protected_placeholders(root: &Path) {
+    let bare = root.join(".bare");
+    if !bare.is_dir() {
+        return;
+    }
+    let made = std::fs::create_dir_all(bare.join(orochi_git::UNTRUSTED_MARKER));
+    if let Err(error) = made {
+        tracing::warn!(clone = %root.display(), %error,
+            "could not create a protected path of the Codex sandbox");
+    }
 }
 
 /// What a Codex session's commands may write beyond its cwd: the clone's `.bare/` (objects,
@@ -937,6 +960,8 @@ mod codex_tests {
             "/r/.bare/worktrees/*/gitdir",
             "/r/.bare/worktrees/*/commondir",
             "/r/.bare/worktrees/*/locked",
+            "/r/.bare/orochi-untrusted/**",
+            "/r/.bare/worktrees/*/orochi-untrusted",
             "/r/.orochi/**",
             "/r/wt/*/.git",
         ] {

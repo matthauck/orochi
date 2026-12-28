@@ -4,7 +4,7 @@ use crate::cmd::{run, run_hook, succeeds};
 use crate::error::{GitError, Result};
 use crate::repo::RepoConfig;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrepareResult {
@@ -26,39 +26,94 @@ pub enum Checkout {
     Untrusted,
 }
 
-/// Marker file in a worktree's own git dir (outside the checkout, so the code in it cannot
-/// write or delete it) saying the checkout is [`Checkout::Untrusted`].
-const UNTRUSTED_MARKER: &str = "orochi-untrusted";
+/// Name of the mark saying a checkout is [`Checkout::Untrusted`]. For a pool slot
+/// `<root>/wt/<name>` it is the file `<root>/.bare/orochi-untrusted/<name>`: outside the
+/// checkout and outside the slot's git dir, in a directory agents cannot write (Claude's rules
+/// keep all of `.bare/`, Codex's sandbox keeps this directory read-only). Any other worktree
+/// has it as a file in its own git dir, where earlier versions put every mark.
+pub const UNTRUSTED_MARKER: &str = "orochi-untrusted";
 
-async fn marker_path(dir: &Path) -> Result<std::path::PathBuf> {
+async fn marker_path(dir: &Path) -> Result<PathBuf> {
     let git_dir = run(dir, &["rev-parse", "--absolute-git-dir"]).await?;
     Ok(Path::new(git_dir.trim()).join(UNTRUSTED_MARKER))
 }
 
+/// The marks of the slots `dir` is, or lies in: one for each `<root>/wt/<name>` going up.
+/// Found from the layout alone, without asking git or reading anything a checkout holds.
+fn slot_markers(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    dir.ancestors().filter_map(|slot| {
+        let wt = slot
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == "wt"))?;
+        let bare = wt.parent()?.join(".bare");
+        let name = slot.file_name()?;
+        bare.join("HEAD")
+            .is_file()
+            .then(|| bare.join(UNTRUSTED_MARKER).join(name))
+    })
+}
+
+fn remove_mark(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Mark (or unmark) the worktree at `dir` as holding untrusted code.
 pub async fn set_untrusted_checkout(dir: &Path, untrusted: bool) -> Result<()> {
-    let p = marker_path(dir).await?;
+    let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let slot_mark = slot_markers(&abs).next();
     if untrusted {
+        let p = match slot_mark {
+            Some(p) => {
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                p
+            }
+            None => marker_path(dir).await?,
+        };
         std::fs::write(
             &p,
             b"PR head under review: no repo hooks or project settings\n",
         )?;
     } else {
-        match std::fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        if let Some(p) = slot_mark {
+            remove_mark(&p)?;
         }
+        remove_mark(&marker_path(dir).await?)?;
     }
     Ok(())
 }
 
 /// Whether the checkout around `dir` holds untrusted code (a slot prepared with
-/// [`Checkout::Untrusted`] and not released since). Not a checkout, or git fails: false.
+/// [`Checkout::Untrusted`] and not released since). Callers run the checkout's hooks on
+/// `false`, so when git cannot say and `dir` is inside a checkout, the answer is `true`.
+/// A directory that is not in a checkout: `false`.
 pub async fn is_untrusted_checkout(dir: &Path) -> bool {
+    let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let real = std::fs::canonicalize(&abs).ok();
+    let forms = || std::iter::once(&abs).chain(real.as_ref());
+    // A mark that cannot be looked at counts as there.
+    let there = |p: PathBuf| p.try_exists().unwrap_or(true);
+    if forms().any(|d| slot_markers(d).any(there)) {
+        return true;
+    }
     match marker_path(dir).await {
-        Ok(p) => p.exists(),
-        Err(_) => false,
+        Ok(p) => there(p),
+        Err(error) => {
+            let checkout = forms().any(|d| {
+                d.ancestors()
+                    .any(|a| a.join(".git").symlink_metadata().is_ok())
+            });
+            if checkout {
+                tracing::warn!(dir = %dir.display(), %error,
+                    "cannot tell whose code this checkout holds; treating it as untrusted");
+            }
+            checkout
+        }
     }
 }
 
