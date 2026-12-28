@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Most worktree slots a repo keeps warm (`pool_size`). Each one is a full checkout; slots
+/// beyond the pool are still added while more tasks need one at once.
+pub const MAX_POOL_SIZE: u32 = 64;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {

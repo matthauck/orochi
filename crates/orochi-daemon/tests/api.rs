@@ -489,6 +489,19 @@ async fn repo_add_duplicate_and_discover() {
     assert_eq!(v["imported"].as_array().unwrap().len(), 0);
 }
 
+#[tokio::test]
+async fn an_oversized_pool_is_refused() {
+    let e = setup().await;
+    let remote = e.remote.display().to_string();
+    let (st, v) = e
+        .post("/api/repos", json!({"remote_url": remote, "pool_size": 65}))
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("at most 64"), "{v}");
+    let (_, list) = e.get("/api/repos").await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}
+
 /// A remote `<base>/<owner>/proj` (host `local`, owner `<owner>`).
 fn make_owned_remote(base: &Path, owner: &str) -> PathBuf {
     let dir = base.join(format!("{owner}-tmp"));

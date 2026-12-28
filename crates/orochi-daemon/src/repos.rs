@@ -7,7 +7,7 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
-use orochi_core::config::ReposLayout;
+use orochi_core::config::{ReposLayout, MAX_POOL_SIZE};
 use orochi_core::{
     now, redact_url_userinfo, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState,
     StartPhase,
@@ -191,6 +191,11 @@ impl AppState {
             return Err(ApiError::BadRequest("remote_url must not be empty".into()));
         }
         self.check_remote_not_excluded(remote_url)?;
+        if let Some(p) = pool_size.filter(|p| *p > MAX_POOL_SIZE) {
+            return Err(ApiError::BadRequest(format!(
+                "pool_size {p} is too large; at most {MAX_POOL_SIZE}"
+            )));
+        }
         let layout = self.plan_layout(remote_url).await?;
         let existing = match self.store.find_repo_by_remote(remote_url).await? {
             Some(r) => Some(r),
@@ -244,7 +249,9 @@ impl AppState {
                 layout.root_path.display()
             )));
         }
-        let pool = pool_size.unwrap_or(self.config().pool_size).max(1);
+        let pool = pool_size
+            .unwrap_or(self.config().pool_size)
+            .clamp(1, MAX_POOL_SIZE);
         let repo = Repo {
             id: RepoId::new(),
             name: layout.name.clone(),
@@ -326,7 +333,7 @@ impl AppState {
             ));
         }
         let root_path = &repo.root_path;
-        let pool = repo.pool_size.max(1);
+        let pool = repo.pool_size.clamp(1, MAX_POOL_SIZE);
         if orochi_git::is_complete_layout(root_path) && root_path.join(".bare").is_dir() {
             let spec = orochi_git::parse_remote_url(&repo.remote_url).map_err(|e| e.to_string())?;
             let mut info = RepoInfo::load(root_path, &spec)
@@ -650,7 +657,12 @@ impl AppState {
                 already += 1;
                 continue;
             }
-            let pool = info.config.pool_size.max(info.slots.len() as u32);
+            // Slots already on disk count as they are; no more than the limit are created.
+            let pool = info
+                .config
+                .pool_size
+                .min(MAX_POOL_SIZE)
+                .max(info.slots.len() as u32);
             let (repo, _) = self.persist_repo(&info, pool).await?;
             imported.push(repo);
         }
