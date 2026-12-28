@@ -123,6 +123,8 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
     "dirty_prs": 3                      // PRs marked dirty right now
   }
 }
+At most 1000 PRs per daemon wait for a refresh at a time. Hints for further PRs are not dropped: once the quiet period has passed, one poll refetches every open mirrored PR of that forge (they count as `hints_coalesced`).
+
 A single-PR refetch costs six requests (pull, reviews, conversation comments, GraphQL review threads plus `reviewDecision`, check runs, commit statuses); the REST ones are conditional (`If-None-Match`, an in-memory ETag cache that is not persisted), so an unchanged PR mostly costs `304`s.
 
 `review_state` uses GitHub's own `reviewDecision` (GraphQL, fetched with the review threads) when the repo reports one: it applies dismissals ("dismiss stale approvals" on push, manual dismissal), CODEOWNERS and required-review counts like the PR page. `review_required` maps to `none`. Without one (no review requirement) it is derived from the reviews as before.

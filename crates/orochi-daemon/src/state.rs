@@ -168,6 +168,9 @@ pub struct AppState {
     /// (forge id, case-folded PR). See [`crate::refresh`].
     pub(crate) webhook_pending:
         Mutex<std::collections::HashMap<(String, orochi_forge::PrRef), crate::refresh::Pending>>,
+    /// The running check-run follow-up of each PR (see [`crate::refresh`]).
+    pub(crate) check_watches:
+        Mutex<std::collections::HashMap<(String, orochi_forge::PrRef), tokio::task::AbortHandle>>,
     /// Skill / slash-command names from the latest `init`, per task and per repo (for tasks that
     /// have no session yet). In memory; a restart falls back to a scan of `.claude` dirs.
     pub(crate) task_commands: Mutex<HashMap<TaskId, orochi_core::InitCommands>>,
@@ -304,6 +307,7 @@ impl AppState {
                 rule_tx: Mutex::new(None),
                 rule_pending: Mutex::new(Default::default()),
                 webhook_pending: Mutex::new(Default::default()),
+                check_watches: Mutex::new(Default::default()),
                 ci_waits: Mutex::new(Default::default()),
                 ci_released: Mutex::new(Default::default()),
                 ci_reported: Mutex::new(Default::default()),

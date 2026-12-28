@@ -13,6 +13,7 @@ use crate::webhook::Target;
 use orochi_core::{ForgeActivity, InboxGroup, PrKey, PrRole, PrState, PullRequest};
 use orochi_forge::{ApiCalls, PrRef};
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -129,6 +130,21 @@ impl ActivityState {
     }
 }
 
+/// Most PRs with a refresh waiting at once. Hints for more are not queued one by one: they are
+/// covered together by [`AppState::refresh_overflow`].
+const MAX_PENDING: usize = 1000;
+
+/// What became of a hint given to [`AppState::enqueue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Queued {
+    /// It started a new burst (and its waiter).
+    New,
+    /// It joined the PR's pending burst.
+    Joined,
+    /// Too many PRs are pending: the overflow pass covers it.
+    Overflow,
+}
+
 /// A burst of hints for one PR, waiting to go quiet.
 #[derive(Debug, Clone)]
 pub(crate) struct Pending {
@@ -221,19 +237,27 @@ impl AppState {
             if t.event == "check_run" && t.action == "completed" {
                 self.verify_check_hint(&rt, pr.clone());
             }
-            if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {
-                started += 1;
-                let quiet = rt.timing().refresh_quiet;
-                match class {
-                    HintClass::Refresh => tracing::info!(forge, pr = %label, %why,
-                        "refresh hint: refetch queued once the PR is quiet for {quiet:?}"),
-                    HintClass::Dirty => tracing::info!(forge, pr = %label, %why,
-                        "refresh hint: no refetch needed; the PR will be marked to refetch lazily"),
+            match self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {
+                Queued::New => {
+                    started += 1;
+                    let quiet = rt.timing().refresh_quiet;
+                    match class {
+                        HintClass::Refresh => tracing::info!(forge, pr = %label, %why,
+                            "refresh hint: refetch queued once the PR is quiet for {quiet:?}"),
+                        HintClass::Dirty => tracing::info!(forge, pr = %label, %why,
+                            "refresh hint: no refetch needed; the PR will be marked to refetch lazily"),
+                    }
                 }
-            } else {
-                Self::count_hint(&rt, |a| a.hints_coalesced += 1);
-                tracing::info!(forge, pr = %label, %why,
-                    "refresh hint coalesced into the PR's pending refresh");
+                Queued::Joined => {
+                    Self::count_hint(&rt, |a| a.hints_coalesced += 1);
+                    tracing::info!(forge, pr = %label, %why,
+                        "refresh hint coalesced into the PR's pending refresh");
+                }
+                Queued::Overflow => {
+                    Self::count_hint(&rt, |a| a.hints_coalesced += 1);
+                    tracing::debug!(forge, pr = %label, %why,
+                        "refresh hint left to the overflow pass");
+                }
             }
         }
         started
@@ -250,7 +274,8 @@ impl AppState {
         let state = self.clone();
         let rt = rt.clone();
         let mut stop = self.shutdown.subscribe();
-        tokio::spawn(async move {
+        let watch = queue_key(&rt.cfg.id, &pr);
+        let task = tokio::spawn(async move {
             let key = PrKey::new(&rt.cfg.id, &pr.owner, &pr.repo, pr.number);
             let Some(before) = state.completed_checks(&key).await else {
                 return; // Not mirrored: nothing waits on it.
@@ -271,6 +296,36 @@ impl AppState {
                     "check run hint: the mirror does not show it yet; refetching");
                 state.enqueue(&rt, pr.clone(), true, false, true, "check run follow-up");
             }
+        });
+        // One watch per PR: a newer hint's takes over, with what the mirror shows by then.
+        let mut watches = lock(&self.check_watches);
+        watches.retain(|_, w| !w.is_finished());
+        if let Some(old) = watches.insert(watch, task.abort_handle()) {
+            old.abort();
+        }
+    }
+
+    /// Cover every hint that did not fit the queue with one poll that refetches all open
+    /// mirrored PRs (and, as every poll does, finds PRs not mirrored yet). Hints arriving once
+    /// that poll has begun arm the next one.
+    fn refresh_overflow(self: &Arc<Self>, rt: &Arc<ForgeRuntime>) {
+        rt.refetch_all.store(true, Ordering::SeqCst);
+        if rt.overflow_timer.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tracing::warn!(forge = %rt.cfg.id,
+            "too many PRs waiting for a refresh; refetching all open ones at once");
+        let state = self.clone();
+        let rt = rt.clone();
+        let mut stop = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(rt.timing().refresh_quiet) => {}
+                _ = stop.wait_for(|v| *v) => return,
+                _ = rt.retired() => return,
+            }
+            rt.overflow_timer.store(false, Ordering::SeqCst);
+            state.fallback_poll(&rt).await;
         });
     }
 
@@ -299,7 +354,7 @@ impl AppState {
         });
     }
 
-    /// Add a hint to the PR's burst; true when it started a new one (and its waiter).
+    /// Add a hint to the PR's burst, starting one (and its waiter) when there is none.
     fn enqueue(
         self: &Arc<Self>,
         rt: &Arc<ForgeRuntime>,
@@ -308,7 +363,7 @@ impl AppState {
         involve: bool,
         force: bool,
         why: &str,
-    ) -> bool {
+    ) -> Queued {
         let key = queue_key(&rt.cfg.id, &pr);
         let now = Instant::now();
         {
@@ -318,7 +373,12 @@ impl AppState {
                 p.refresh |= refresh;
                 p.involve |= involve;
                 p.force |= force;
-                return false;
+                return Queued::Joined;
+            }
+            if q.len() >= MAX_PENDING {
+                drop(q);
+                self.refresh_overflow(rt);
+                return Queued::Overflow;
             }
             q.insert(
                 key.clone(),
@@ -358,7 +418,7 @@ impl AppState {
             let why = p.why.clone();
             orochi_forge::api_log::scope(why, state.run_refresh(&rt, pr, p)).await;
         });
-        true
+        Queued::New
     }
 
     /// The end of a burst: refetch, mark dirty, fall back to a full poll, or drop it.

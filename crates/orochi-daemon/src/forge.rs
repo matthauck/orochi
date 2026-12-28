@@ -130,6 +130,10 @@ pub struct ForgeRuntime {
     /// The next poll also refetches every PR that matters (octobot reconnected).
     resync: std::sync::atomic::AtomicBool,
     last_resync: Mutex<Option<tokio::time::Instant>>,
+    /// The next poll refetches every open PR: change hints found the refresh queue full.
+    pub(crate) refetch_all: std::sync::atomic::AtomicBool,
+    /// A task is waiting to start that poll.
+    pub(crate) overflow_timer: std::sync::atomic::AtomicBool,
 }
 
 impl ForgeRuntime {
@@ -629,6 +633,8 @@ impl AppState {
             retire: tokio::sync::watch::channel(false).0,
             resync: std::sync::atomic::AtomicBool::new(false),
             last_resync: Mutex::new(None),
+            refetch_all: std::sync::atomic::AtomicBool::new(false),
+            overflow_timer: std::sync::atomic::AtomicBool::new(false),
         });
         lock(&self.forges).push(rt.clone());
         rt
@@ -1057,7 +1063,7 @@ impl AppState {
     /// Full poll for a PR the poller has not seen. Hints and webhooks also name issues and PRs
     /// we do not track, so this is debounced: at most one per window per forge, a request
     /// inside the window schedules a single trailing poll at its end.
-    async fn fallback_poll(self: &Arc<Self>, rt: &Arc<ForgeRuntime>) {
+    pub(crate) async fn fallback_poll(self: &Arc<Self>, rt: &Arc<ForgeRuntime>) {
         match rt.fallback_decision() {
             FallbackDecision::Now => {
                 orochi_forge::api_log::scope("fallback poll", self.poll_forge(rt)).await;
@@ -1119,7 +1125,11 @@ impl AppState {
             .into_iter()
             .map(|k| orochi_forge::PrRef::new(k.owner, k.repo, k.number))
             .collect();
-        if rt.resync.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let resync = rt.resync.swap(false, std::sync::atomic::Ordering::SeqCst);
+        let refetch_all = rt
+            .refetch_all
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        if resync || refetch_all {
             let open = self
                 .store
                 .list_prs(&orochi_store::PrFilter {
@@ -1131,7 +1141,7 @@ impl AppState {
             let live = self.live_prs(&open).await;
             force.extend(
                 open.iter()
-                    .filter(|p| live.contains(&p.key()))
+                    .filter(|p| refetch_all || live.contains(&p.key()))
                     .map(|p| orochi_forge::PrRef::new(&p.owner, &p.repo, p.number)),
             );
         }
@@ -1144,7 +1154,13 @@ impl AppState {
             .into_iter()
             .map(|k| orochi_forge::PrRef::new(k.owner, k.repo, k.number))
             .collect();
-        let res = match c.poller.poll().await {
+        let polled = c.poller.poll().await;
+        if polled.is_err() && refetch_all {
+            // The hints it stands for are still not covered.
+            rt.refetch_all
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let res = match polled {
             Ok(r) => r,
             Err(ForgeError::RateLimited { reset }) => {
                 let wait = reset
