@@ -904,6 +904,23 @@ impl AppState {
             .await
     }
 
+    /// The "continue" of auto-resume wait `gen`, sent like
+    /// [`send_message_automated`](Self::send_message_automated) unless that wait is cancelled
+    /// before the message goes out (starting the session can take a while).
+    pub(crate) async fn send_limit_resume(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        gen: u64,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let shown = Shown {
+            limit_resume: Some(gen),
+            ..Shown::default()
+        };
+        self.send_message_inner(task_id, text, true, &[], shown, true)
+            .await
+    }
+
     /// A message from another task's agent (`message_task`): delivered like
     /// [`send_message_automated`](Self::send_message_automated), its transcript entry naming
     /// the sender so clients show it as such.
@@ -1007,6 +1024,7 @@ impl AppState {
         // The task's first session is still being prepared (worktree, PR checkout, spawn): record
         // the message as queued now instead of waiting (and showing nothing) until it exists.
         if self.is_activating(task_id) {
+            self.check_still_wanted(task_id, &shown)?;
             return self
                 .queue_while_activating(task_id, text, att_refs, shown)
                 .await;
@@ -1034,6 +1052,7 @@ impl AppState {
                 }));
             }
         }
+        self.check_still_wanted(task_id, &shown)?;
         // Messages queued during activation go first (their waiter may not have run yet).
         self.adopt_pre_held(task_id, &handle);
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
@@ -1126,6 +1145,16 @@ impl AppState {
             );
         }
         out.map(|queued| (queued, entry))
+    }
+
+    /// Refuse an auto-resume's message once its wait is cancelled.
+    fn check_still_wanted(&self, task_id: &TaskId, shown: &Shown) -> ApiResult<()> {
+        match shown.limit_resume {
+            Some(gen) if !self.store.limit_resume_live(task_id, gen) => {
+                Err(ApiError::Conflict("the auto-resume was cancelled".into()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Hand the message recorded as `entry` to the task's agent: write it (a new turn, or
@@ -2227,6 +2256,8 @@ struct Shown {
     from_task: Option<orochi_core::FromTask>,
     /// The user typed it while extra-usage credits were in use (see `using_overage`).
     on_credits: bool,
+    /// The auto-resume wait it belongs to: sent only while that is still live.
+    limit_resume: Option<u64>,
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).

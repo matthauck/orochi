@@ -71,6 +71,10 @@ pub type CapabilityResolver = std::sync::Arc<
         + Sync,
 >;
 
+/// Per task: the live auto-resume's generation and next check.
+type LimitResumes =
+    std::collections::HashMap<orochi_core::TaskId, (u64, Option<orochi_core::Timestamp>)>;
+
 /// Handle to the database.
 #[derive(Clone)]
 pub struct Store {
@@ -92,12 +96,9 @@ pub struct Store {
         std::sync::Mutex<std::collections::HashMap<orochi_core::TaskId, orochi_core::StartPhase>>,
     >,
     /// In-memory pending usage-limit auto-resumes: a generation (so a superseded or cancelled
-    /// wait can tell) and the next check time, served as `TaskView.limit_resume_at`.
-    limit_resume: std::sync::Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<orochi_core::TaskId, (u64, orochi_core::Timestamp)>,
-        >,
-    >,
+    /// wait can tell) and the next check time (none before the first one and while the
+    /// continue message is sent), served as `TaskView.limit_resume_at`.
+    limit_resume: std::sync::Arc<std::sync::Mutex<LimitResumes>>,
     limit_resume_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// An in-memory database lives only while a connection to it is open: this one is never
     /// used, so a pool connection that sqlx drops (a cancelled query) and reopens finds the
@@ -258,26 +259,61 @@ impl Store {
         g.get(task_id).cloned()
     }
 
-    /// Record a pending usage-limit auto-resume check at `at`, replacing any earlier one.
-    /// Returns its generation, for [`Store::limit_resume`] comparisons.
-    pub fn set_limit_resume(
-        &self,
-        task_id: &orochi_core::TaskId,
-        at: orochi_core::Timestamp,
-    ) -> u64 {
+    fn limit_resumes(&self) -> std::sync::MutexGuard<'_, LimitResumes> {
+        self.limit_resume.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new usage-limit auto-resume wait for the task, replacing any earlier one. Returns its
+    /// generation, which stays live until the wait is cancelled, replaced or ended: a cancel
+    /// that arrives at any point after this call reaches the wait.
+    pub fn begin_limit_resume(&self, task_id: &orochi_core::TaskId) -> u64 {
         let gen = self
             .limit_resume_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
-        let mut g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.limit_resumes();
+        let at = g.get(task_id).and_then(|(_, at)| *at);
         g.insert(task_id.clone(), (gen, at));
         gen
     }
 
-    /// Drop the task's pending auto-resume. True if there was one.
+    /// Set (or with `None` take off show) the wait's next check. False, and nothing changes,
+    /// when it is no longer live.
+    pub fn arm_limit_resume(
+        &self,
+        task_id: &orochi_core::TaskId,
+        gen: u64,
+        at: Option<orochi_core::Timestamp>,
+    ) -> bool {
+        match self.limit_resumes().get_mut(task_id) {
+            Some(e) if e.0 == gen => {
+                e.1 = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the wait was neither cancelled nor replaced.
+    pub fn limit_resume_live(&self, task_id: &orochi_core::TaskId, gen: u64) -> bool {
+        self.limit_resumes()
+            .get(task_id)
+            .is_some_and(|e| e.0 == gen)
+    }
+
+    /// The wait is over: forget it, unless another one replaced it.
+    pub fn end_limit_resume(&self, task_id: &orochi_core::TaskId, gen: u64) {
+        let mut g = self.limit_resumes();
+        if g.get(task_id).is_some_and(|e| e.0 == gen) {
+            g.remove(task_id);
+        }
+    }
+
+    /// Cancel the task's auto-resume. True if a check was pending.
     pub fn clear_limit_resume(&self, task_id: &orochi_core::TaskId) -> bool {
-        let mut g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
-        g.remove(task_id).is_some()
+        self.limit_resumes()
+            .remove(task_id)
+            .is_some_and(|(_, at)| at.is_some())
     }
 
     /// The task's pending auto-resume: `(generation, next check)`.
@@ -285,8 +321,8 @@ impl Store {
         &self,
         task_id: &orochi_core::TaskId,
     ) -> Option<(u64, orochi_core::Timestamp)> {
-        let g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(task_id).copied()
+        let (gen, at) = *self.limit_resumes().get(task_id)?;
+        Some((gen, at?))
     }
 
     /// The task's current start phase, if it is still starting.

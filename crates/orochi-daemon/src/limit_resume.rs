@@ -28,11 +28,15 @@ impl AppState {
         task_id: &TaskId,
         hint: Option<Timestamp>,
     ) {
+        // Before the first await, so a cancel from here on reaches this wait.
+        let gen = self.store.begin_limit_resume(task_id);
         let state = self.clone();
         let task_id = task_id.clone();
         tokio::spawn(async move {
             if state.auto_resume_enabled(&task_id).await {
-                state.limit_resume_loop(task_id, hint, None).await;
+                state.limit_resume_loop(task_id, gen, hint, None).await;
+            } else {
+                state.store.end_limit_resume(&task_id, gen);
             }
         });
     }
@@ -47,14 +51,24 @@ impl AppState {
                 return;
             }
         };
-        for (task_id, at) in saved {
+        let saved: Vec<_> = saved
+            .into_iter()
+            .map(|(task_id, at)| {
+                let gen = self.store.begin_limit_resume(&task_id);
+                (task_id, gen, at)
+            })
+            .collect();
+        for (task_id, gen, at) in saved {
             if !self.auto_resume_enabled(&task_id).await {
+                self.store.end_limit_resume(&task_id, gen);
                 self.save_limit_resume(&task_id, None).await;
                 continue;
             }
             tracing::info!(%task_id, %at, "restoring the usage-limit auto-resume");
             let state = self.clone();
-            tokio::spawn(async move { state.limit_resume_loop(task_id, None, Some(at)).await });
+            tokio::spawn(
+                async move { state.limit_resume_loop(task_id, gen, None, Some(at)).await },
+            );
         }
     }
 
@@ -136,11 +150,13 @@ impl AppState {
         stored.or(hint.filter(|h| *h > now))
     }
 
-    /// `first`: the first check time, when restoring a saved resume (else it is worked out
-    /// from the limits and `hint`).
+    /// `gen`: this wait ([`orochi_store::Store::begin_limit_resume`]); it ends as soon as that
+    /// is no longer live, checked after every await. `first`: the first check time, when
+    /// restoring a saved resume (else it is worked out from the limits and `hint`).
     async fn limit_resume_loop(
         self: Arc<Self>,
         task_id: TaskId,
+        gen: u64,
         hint: Option<Timestamp>,
         mut first: Option<Timestamp>,
     ) {
@@ -150,9 +166,11 @@ impl AppState {
                 Some(at) => at.max(now),
                 None => limit_check_at(self.limit_reset(&task_id, hint, now).await, now),
             };
-            let gen = self.store.set_limit_resume(&task_id, at);
+            if !self.store.arm_limit_resume(&task_id, gen, Some(at)) {
+                return; // cancelled or superseded
+            }
             self.save_limit_resume(&task_id, Some(at)).await;
-            if self.store.limit_resume(&task_id).map(|(g, _)| g) != Some(gen) {
+            if !self.store.limit_resume_live(&task_id, gen) {
                 // Cancelled (or superseded) while saving: don't leave this one on record.
                 if self.store.limit_resume(&task_id).is_none() {
                     self.save_limit_resume(&task_id, None).await;
@@ -161,7 +179,7 @@ impl AppState {
             }
             self.emit_task_updated_quiet(&task_id).await;
             tokio::time::sleep((at - now).to_std().unwrap_or_default()).await;
-            if self.store.limit_resume(&task_id).map(|(g, _)| g) != Some(gen) {
+            if !self.store.limit_resume_live(&task_id, gen) {
                 return; // cancelled or superseded
             }
             // Still exhausted on record (another session may have refreshed the limits): wait
@@ -173,30 +191,35 @@ impl AppState {
                 break;
             }
         }
-        self.store.clear_limit_resume(&task_id);
-        self.save_limit_resume(&task_id, None).await;
-        if !self.auto_resume_enabled(&task_id).await {
-            self.emit_task_updated_quiet(&task_id).await;
+        // No check is pending any more, but the wait stays live until the message is out.
+        if !self.store.arm_limit_resume(&task_id, gen, None) {
             return;
         }
-        match self.store.get_task(&task_id).await {
-            Ok(t) if t.done_at.is_none() && t.archived_at.is_none() => {}
-            _ => {
-                self.emit_task_updated_quiet(&task_id).await;
-                return;
-            }
+        self.save_limit_resume(&task_id, None).await;
+        self.emit_task_updated_quiet(&task_id).await;
+        self.continue_after_limit(&task_id, gen).await;
+        self.store.end_limit_resume(&task_id, gen);
+    }
+
+    /// Tell the agent to go on, if the task still wants that.
+    async fn continue_after_limit(self: &Arc<Self>, task_id: &TaskId, gen: u64) {
+        if !self.auto_resume_enabled(task_id).await {
+            return;
         }
-        if self.session_handle(&task_id).is_some_and(|h| h.running()) {
-            self.emit_task_updated_quiet(&task_id).await;
+        match self.store.get_task(task_id).await {
+            Ok(t) if t.done_at.is_none() && t.archived_at.is_none() => {}
+            _ => return,
+        }
+        if self.session_handle(task_id).is_some_and(|h| h.running()) {
             return;
         }
         tracing::info!(%task_id, "usage limit reset: resuming the task");
         if let Err(e) = self
-            .send_message_automated(&task_id, CONTINUE_AFTER_LIMIT.to_string())
+            .send_limit_resume(task_id, gen, CONTINUE_AFTER_LIMIT.to_string())
             .await
         {
             tracing::warn!(%task_id, error = %e, "resume after usage limit failed");
-            self.emit_task_updated_quiet(&task_id).await;
+            self.emit_task_updated_quiet(task_id).await;
         }
     }
 }

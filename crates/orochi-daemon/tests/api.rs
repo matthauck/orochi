@@ -9098,6 +9098,66 @@ async fn usage_limit_resume_survives_a_restart() {
     .await;
 }
 
+/// Cancelling the auto-resume while its "continue" is still waiting for the agent to start
+/// stops the message.
+#[tokio::test]
+async fn a_cancel_during_the_auto_resume_start_stops_the_continue_message() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let task_id = TaskId(tid.clone());
+    e.wait_turns(&tid, 1).await;
+    // The agent's process is gone, so the restart has no session of its own to bring back.
+    e.fake.emit(HarnessEvent::Exited { code: Some(0) });
+    wait_for("the session to end", || async {
+        e.state.session_handle(&task_id).is_none()
+    })
+    .await;
+    // A resume that came due while the daemon was down, and an agent that is slow to start.
+    e.store
+        .save_limit_resume(
+            &task_id,
+            Some(orochi_core::now() - chrono::Duration::minutes(1)),
+        )
+        .await
+        .unwrap();
+    e.fake.hold_spawns(true);
+    let tmp = e._tmp.path().to_path_buf();
+    let restarted = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    restarted.recover().await.unwrap();
+    wait_for("the resume to start the agent", || async {
+        e.fake.spawns_waiting() == 1
+    })
+    .await;
+
+    let (st, v) = e
+        .req(
+            "PATCH",
+            &format!("/api/tasks/{tid}"),
+            Some(json!({"auto_resume": false})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    e.fake.hold_spawns(false);
+    e.fake.release_spawns();
+    restarted
+        .send_message(&task_id, "next".into())
+        .await
+        .unwrap();
+    wait_for("the next message", || async {
+        e.fake.sent().iter().any(|m| m == "next")
+    })
+    .await;
+    let sent = e.fake.sent();
+    assert!(
+        !sent.iter().any(|m| m.contains("usage limit has reset")),
+        "{sent:?}"
+    );
+}
+
 /// A turn running one foreground Bash command (no turn end: it stays open).
 fn foreground_turn() -> Vec<HarnessEvent> {
     vec![
