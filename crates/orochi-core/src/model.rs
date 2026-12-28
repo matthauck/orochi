@@ -37,6 +37,8 @@ pub struct Repo {
     /// Repo root dir (contains `.bare/`, `wt/`, `.orochi/`).
     pub root_path: PathBuf,
     pub bare_path: PathBuf,
+    /// Stored as given; serialized without credentials ([`crate::redact_url_userinfo`]).
+    #[serde(serialize_with = "crate::redact::url")]
     pub remote_url: String,
     pub default_branch: String,
     /// Forge config id (M3); `None` until a forge is attached.
@@ -96,7 +98,11 @@ pub struct RepoClone {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
     /// Failed: git stderr / error text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        serialize_with = "crate::redact::text",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub error: Option<String>,
     pub started_at: Timestamp,
 }

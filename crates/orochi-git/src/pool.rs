@@ -106,11 +106,39 @@ pub async fn remove_slot(bare: &Path, path: &Path) -> Result<()> {
 /// Directory (under `wt/`) holding slots that were removed but not yet deleted from disk.
 pub const TRASH_NAME: &str = ".trash";
 
+/// Whether the trash directory `trash` is there. Anything but a real directory at its path (a
+/// symlink, say) is refused: what is in it gets deleted recursively.
+fn trash_exists(trash: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(trash) {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => Err(GitError::Layout(format!(
+            "{} is not a directory",
+            trash.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The slot directories waiting in `wt/.trash`.
+pub fn trashed_dirs(wt_dir: &Path) -> Result<Vec<PathBuf>> {
+    let trash = wt_dir.join(TRASH_NAME);
+    if !trash_exists(&trash)? {
+        return Ok(Vec::new());
+    }
+    Ok(std::fs::read_dir(&trash)?
+        .flatten()
+        .map(|e| e.path())
+        .collect())
+}
+
 /// Move a slot's directory out of the way (an atomic rename, instant even for a huge checkout)
 /// so its name is free at once. Returns the trash path; delete it with [`purge_trash`].
 pub fn trash_slot(wt_dir: &Path, path: &Path) -> Result<PathBuf> {
     let trash = wt_dir.join(TRASH_NAME);
-    std::fs::create_dir_all(&trash)?;
+    if !trash_exists(&trash)? {
+        std::fs::create_dir_all(&trash)?;
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -127,6 +155,11 @@ pub fn trash_slot(wt_dir: &Path, path: &Path) -> Result<PathBuf> {
 /// Delete a trashed slot directory (slow on a big checkout; never call under a lock) and forget
 /// its git worktree metadata (`git worktree prune` sees the old path is gone).
 pub async fn purge_trash(bare: &Path, trashed: &Path) -> Result<()> {
+    if let Some(dir) = trashed.parent() {
+        if dir.file_name().is_some_and(|n| n == TRASH_NAME) {
+            trash_exists(dir)?;
+        }
+    }
     let t = trashed.to_path_buf();
     tokio::task::spawn_blocking(move || {
         if t.exists() {
@@ -143,12 +176,8 @@ pub async fn purge_trash(bare: &Path, trashed: &Path) -> Result<()> {
 
 /// Delete everything left in `wt/.trash` (daemon start; leftovers of an interrupted purge).
 pub async fn purge_all_trash(bare: &Path, wt_dir: &Path) -> Result<()> {
-    let trash = wt_dir.join(TRASH_NAME);
-    let Ok(rd) = std::fs::read_dir(&trash) else {
-        return Ok(());
-    };
-    for e in rd.flatten() {
-        purge_trash(bare, &e.path()).await?;
+    for path in trashed_dirs(wt_dir)? {
+        purge_trash(bare, &path).await?;
     }
     Ok(())
 }

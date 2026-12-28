@@ -71,6 +71,11 @@ fn from_host_and_path(host: &str, path: &str, url: &str) -> Result<RemoteSpec> {
 /// Local paths and `file://` URLs map to host `local`, owner = parent directory name.
 pub fn parse_remote_url(url: &str) -> Result<RemoteSpec> {
     let url = url.trim();
+    // The error is shown to clients and logged: never with the URL's credentials.
+    parse(url).map_err(|_| GitError::InvalidUrl(orochi_core::redact_url_userinfo(url)))
+}
+
+fn parse(url: &str) -> Result<RemoteSpec> {
     if url.is_empty() {
         return Err(GitError::InvalidUrl(url.to_string()));
     }

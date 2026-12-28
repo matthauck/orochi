@@ -38,6 +38,7 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "tasks", _, "attach"] => Some("terminal attach"),
         ["api", "tasks", _, "terminal", ..] => Some("terminal"),
         ["api", "repos", ..] if write => Some("repository administration"),
+        ["api", "worktrees", ..] if write => Some("repository administration"),
         ["api", "rules", ..] if write => Some("rule administration"),
         ["api", "config", ..] if write => Some("config changes"),
         ["api", "claude", "auth", "login"] | ["api", "claude", "auth", "login", "code"]
@@ -238,7 +239,12 @@ pub async fn mint_code(
         ));
     }
     let code = crate::auth::random_token();
-    s.client_sessions.mint_code(&code, &client, Scope::Full);
+    if !s
+        .client_sessions
+        .mint_code(&code, &client, Scope::Full, caller.session_id())
+    {
+        return Err(ApiError::Unauthorized("missing or invalid token".into()));
+    }
     s.audit("login_code_minted", None, json!({"client": client}))
         .await;
     Ok((
@@ -263,13 +269,12 @@ pub async fn login(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: LoginReq = super::parse_body(&body)?;
-    let Some((client, scope)) = s.client_sessions.redeem_code(req.code.trim()) else {
+    let token = crate::auth::random_token();
+    let Some(info) = s.client_sessions.redeem_code(req.code.trim(), &token) else {
         return Err(ApiError::Unauthorized(
             "invalid, used or expired login code".into(),
         ));
     };
-    let token = crate::auth::random_token();
-    let info = s.client_sessions.mint(&token, &client, scope);
     s.audit(
         "client_session_minted",
         None,
@@ -352,6 +357,7 @@ mod tests {
         assert!(!d(Method::GET, "/api/permissions"));
         assert!(d(Method::DELETE, "/api/repos/R"));
         assert!(!d(Method::GET, "/api/repos"));
+        assert!(d(Method::POST, "/api/worktrees/prune"));
         assert!(d(Method::PUT, "/api/config/pr_commands"));
         assert!(!d(Method::GET, "/api/config/pr_commands"));
         assert!(d(Method::GET, "/api/client-sessions"));

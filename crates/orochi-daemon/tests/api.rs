@@ -401,6 +401,68 @@ async fn prune_worktrees_removes_unused_slots_only() {
     assert_eq!(v["repos"], json!([]), "{v}");
 }
 
+/// A `wt/.trash` that is a symlink is not looked into, so nothing behind it gets deleted.
+#[tokio::test]
+async fn prune_worktrees_ignores_a_symlinked_trash() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("keep")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), root.join("wt/.trash")).unwrap();
+
+    let (st, dry) = e.post("/api/worktrees/prune?dry_run=true", json!({})).await;
+    assert_eq!(st, 200, "{dry}");
+    let trashed: u64 = dry["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["trash"].as_u64())
+        .sum();
+    assert_eq!(trashed, 0, "{dry}");
+}
+
+/// Credentials in a remote URL are kept for git but never shown or recorded; a client retries a
+/// failed clone with the URL as it was shown.
+#[tokio::test]
+async fn remote_url_credentials_are_not_shown_or_recorded() {
+    let e = setup().await;
+    let mut events = e.state.bus.subscribe();
+    // Nothing listens on port 1: the clone fails at once.
+    let secret = "https://bob:s3cret@127.0.0.1:1/owner/proj.git";
+    let shown = "https://127.0.0.1:1/owner/proj.git";
+    let (st, v) = e.post("/api/repos", json!({"remote_url": secret})).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["remote_url"], shown, "{v}");
+    let id = orochi_core::RepoId(v["repo"]["id"].as_str().unwrap().to_string());
+    let failed = || async {
+        let (_, list) = e.get("/api/repos").await;
+        assert!(!list.to_string().contains("s3cret"), "{list}");
+        list[0]["clone"]["state"] == "failed"
+    };
+    wait_for("the clone to fail", failed).await;
+    let (st, v) = e.post("/api/repos", json!({"remote_url": secret})).await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("the retry to fail", failed).await;
+
+    // Retrying with the shown URL clones with the stored one.
+    let (st, v) = e.post("/api/repos", json!({"remote_url": shown})).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["id"], id.to_string().as_str(), "{v}");
+    wait_for("the second retry to fail", failed).await;
+    assert_eq!(e.store.get_repo(&id).await.unwrap().remote_url, secret);
+
+    let (st, v) = e.req("DELETE", &format!("/api/repos/{id}"), None).await;
+    assert_eq!(st, 204, "{v}");
+    let audit = e.store.list_audit(None, 100).await.unwrap();
+    assert!(audit.iter().any(|a| a.kind == "repo_removed"));
+    assert!(!format!("{audit:?}").contains("s3cret"), "{audit:?}");
+    while let Ok(ev) = events.try_recv() {
+        let ev = serde_json::to_string(&ev).unwrap();
+        assert!(!ev.contains("s3cret"), "{ev}");
+    }
+}
+
 #[tokio::test]
 async fn repo_add_duplicate_and_discover() {
     let e = setup().await;
@@ -8788,6 +8850,63 @@ async fn overage_pauses_the_turn_until_a_typed_message_allows_it() {
     assert!(e.task(&tid).await.get("limit_resume_at").is_none());
 }
 
+/// A message that is refused gives no go-ahead: the next automated turn on extra-usage
+/// credits is still paused.
+#[tokio::test]
+async fn a_refused_message_does_not_allow_spending_overage() {
+    use orochi_core::{LimitWindow, PlanLimits};
+    let now = orochi_core::now();
+    let overage = || {
+        HarnessEvent::RateLimits(PlanLimits {
+            five_hour: Some(LimitWindow {
+                utilization: 1.0,
+                resets_at: now + chrono::Duration::minutes(10),
+                status: "rejected".into(),
+                duration_mins: None,
+            }),
+            seven_day: None,
+            windows: vec![],
+            using_overage: true,
+            updated_at: now,
+        })
+    };
+    // Both turns are held open; the test emits their events by hand.
+    let fake = FakeHarness::scripted(vec![vec![], vec![]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the first turn to run", || async {
+        e.task(&tid).await["agent_state"] == "running" && !e.fake.sent().is_empty()
+    })
+    .await;
+    e.fake.emit(overage());
+    wait_for("the overage pause", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] != "running" && v["limit_resume_at"].is_string()
+    })
+    .await;
+
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "go on", "attachments": ["no-such-upload"]}),
+        )
+        .await;
+    assert!(st >= 400, "{v}");
+    e.state
+        .send_message_automated(&TaskId(tid.clone()), "CI finished".into())
+        .await
+        .unwrap();
+    e.fake.emit(overage());
+    wait_for("the automated turn to be paused too", || async {
+        e.fake.interrupts() == 2
+    })
+    .await;
+}
+
 /// A tagged usage limit (`HarnessEvent::UsageLimit`) schedules the resume from its reset time,
 /// whatever the error's wording.
 #[tokio::test]
@@ -8998,6 +9117,66 @@ async fn usage_limit_resume_survives_a_restart() {
         e.store.saved_limit_resumes().await.unwrap().is_empty()
     })
     .await;
+}
+
+/// Cancelling the auto-resume while its "continue" is still waiting for the agent to start
+/// stops the message.
+#[tokio::test]
+async fn a_cancel_during_the_auto_resume_start_stops_the_continue_message() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let task_id = TaskId(tid.clone());
+    e.wait_turns(&tid, 1).await;
+    // The agent's process is gone, so the restart has no session of its own to bring back.
+    e.fake.emit(HarnessEvent::Exited { code: Some(0) });
+    wait_for("the session to end", || async {
+        e.state.session_handle(&task_id).is_none()
+    })
+    .await;
+    // A resume that came due while the daemon was down, and an agent that is slow to start.
+    e.store
+        .save_limit_resume(
+            &task_id,
+            Some(orochi_core::now() - chrono::Duration::minutes(1)),
+        )
+        .await
+        .unwrap();
+    e.fake.hold_spawns(true);
+    let tmp = e._tmp.path().to_path_buf();
+    let restarted = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    restarted.recover().await.unwrap();
+    wait_for("the resume to start the agent", || async {
+        e.fake.spawns_waiting() == 1
+    })
+    .await;
+
+    let (st, v) = e
+        .req(
+            "PATCH",
+            &format!("/api/tasks/{tid}"),
+            Some(json!({"auto_resume": false})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    e.fake.hold_spawns(false);
+    e.fake.release_spawns();
+    restarted
+        .send_message(&task_id, "next".into())
+        .await
+        .unwrap();
+    wait_for("the next message", || async {
+        e.fake.sent().iter().any(|m| m == "next")
+    })
+    .await;
+    let sent = e.fake.sent();
+    assert!(
+        !sent.iter().any(|m| m.contains("usage limit has reset")),
+        "{sent:?}"
+    );
 }
 
 /// A turn running one foreground Bash command (no turn end: it stays open).
@@ -10311,6 +10490,88 @@ async fn a_user_prompt_submit_hook_can_block_a_codex_message() {
     assert_eq!(p["prompt"], "something fine");
 }
 
+/// A scheduled message passes the same hook as one sent now, both when it is sent early and
+/// when its time comes.
+#[tokio::test]
+async fn a_user_prompt_submit_hook_checks_scheduled_messages() {
+    use orochi_core::{LimitWindow, PlanLimits, TranscriptKind, Vendor};
+    let (e, codex, tid, _, _) =
+        repo_hooks_task(false, Some("gpt-5.5"), &["UserPromptSubmit"], false).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "ok\norochi-status: idle \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let now = orochi_core::now();
+    let limits = PlanLimits {
+        five_hour: Some(LimitWindow {
+            utilization: 0.9,
+            resets_at: now + chrono::Duration::minutes(10),
+            status: "allowed".into(),
+            duration_mins: None,
+        }),
+        seven_day: None,
+        windows: vec![],
+        using_overage: false,
+        updated_at: now,
+    };
+    e.store
+        .set_plan_limits_for(Vendor::OpenAi, &limits)
+        .await
+        .unwrap();
+
+    // Sent early: refused like a message sent now, and no longer scheduled.
+    let url = format!("/api/tasks/{tid}/messages");
+    let (st, v) = e
+        .post(
+            &url,
+            json!({"text": "do the forbidden thing", "at_reset": true}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    let seq = v["entry"]["seq"].as_u64().unwrap();
+    let (st, v) = e.post(&format!("{url}/{seq}/steer"), json!({})).await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("no forbidden words"), "{v}");
+
+    // At its time: withdrawn, with the reason in the transcript.
+    e.store
+        .append_transcript(
+            &TaskId(tid.clone()),
+            None,
+            TranscriptKind::UserMessage {
+                text: "also forbidden".into(),
+                queued: true,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+                pasted: vec![],
+                notice: None,
+                from_task: None,
+                deliver_at: Some(now - chrono::Duration::minutes(5)),
+            },
+        )
+        .await
+        .unwrap();
+    e.state.restore_deferred().await;
+    wait_for("the refusal to be noted", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr.to_string()
+            .contains("The scheduled message was not sent")
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1, "{:?}", codex.sent());
+    assert!(transcript_users(&e, &tid)
+        .await
+        .iter()
+        .filter(|u| u["text"].as_str().is_some_and(|t| t.contains("forbidden")))
+        .all(|u| u["withdrawn"] == true));
+    assert!(e.store.scheduled_messages().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_pre_tool_use_hook_decides_a_codex_approval() {
     let (e, codex, tid, marks, _) =
@@ -10687,6 +10948,39 @@ async fn task_report_records_shares_answers_and_flows_down() {
         "{first}"
     );
     assert!(!first.contains("in their own table"), "superseded: {first}");
+
+    // One item named twice in a call, the second time superseding one the same call updates.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [{"kind": "decision", "status": "settled", "title": "Old choice",
+                          "share_with_parent": true}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let old = v["items"][0]["id"].as_str().unwrap().to_string();
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [
+            {"id": newer, "title": "Keep items in the transcript"},
+            {"id": newer, "supersedes": old},
+            {"id": old, "detail": "Why it went."}
+        ]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let row = list(&kid)
+        .await
+        .into_iter()
+        .find(|i| i["id"] == old.as_str())
+        .unwrap();
+    assert_eq!(row["superseded_by"], newer.as_str(), "{row}");
+    assert_eq!(row["status"], "superseded", "{row}");
+    let linked = list(&top)
+        .await
+        .into_iter()
+        .find(|i| i["source"]["item_id"] == old.as_str())
+        .unwrap();
+    assert_eq!(linked["status"], "superseded", "{linked}");
 }
 
 /// A comment on a report item: a thread like a diff comment's, named in the steer by the item's

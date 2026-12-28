@@ -9,7 +9,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
 use orochi_core::config::ReposLayout;
 use orochi_core::{
-    now, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState, StartPhase,
+    now, redact_url_userinfo, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState,
+    StartPhase,
 };
 use orochi_git::{CloneProgress, CloneStep, RepoInfo};
 use std::path::{Path, PathBuf};
@@ -145,8 +146,10 @@ impl AppState {
                 && (f.is_excluded(&spec.owner) || f.is_excluded(top))
             {
                 return Err(ApiError::BadRequest(format!(
-                    "owner {:?} is excluded for forge {:?} (exclude_owners in config); refusing to add {remote_url}",
-                    spec.owner, f.id
+                    "owner {:?} is excluded for forge {:?} (exclude_owners in config); refusing to add {}",
+                    spec.owner,
+                    f.id,
+                    redact_url_userinfo(remote_url)
                 )));
             }
         }
@@ -189,11 +192,22 @@ impl AppState {
         }
         self.check_remote_not_excluded(remote_url)?;
         let layout = self.plan_layout(remote_url).await?;
-        if let Some(existing) = self.store.find_repo_by_remote(remote_url).await? {
+        let existing = match self.store.find_repo_by_remote(remote_url).await? {
+            Some(r) => Some(r),
+            // Clients see stored URLs without credentials and send that form back to retry.
+            None => self
+                .store
+                .list_repos()
+                .await?
+                .into_iter()
+                .find(|r| redact_url_userinfo(&r.remote_url) == remote_url),
+        };
+        if let Some(existing) = existing {
             let failed = existing.clone.as_ref().map(|c| c.state) == Some(CloneState::Failed);
             if !failed || lock(&self.clones).contains_key(&existing.id) {
                 return Err(ApiError::Conflict(format!(
-                    "repo {remote_url} already registered"
+                    "repo {} already registered",
+                    redact_url_userinfo(remote_url)
                 )));
             }
             // Retry: reset to cloning and clone again (leftovers are cleaned by the clone).
@@ -219,7 +233,7 @@ impl AppState {
             return Err(ApiError::Conflict(format!(
                 "{} is already registered as {}",
                 layout.root_path.display(),
-                r.remote_url
+                redact_url_userinfo(&r.remote_url)
             )));
         }
         // A leftover of an interrupted orochi clone (no `.orochi/repo.toml`) is cleaned by the clone
@@ -399,7 +413,7 @@ impl AppState {
         self.audit(
             "repo_added",
             Some(repo.id.as_str()),
-            serde_json::json!({"remote_url": repo.remote_url}),
+            serde_json::json!({"remote_url": redact_url_userinfo(&repo.remote_url)}),
         )
         .await;
         let name = ready.full_name.clone().unwrap_or(ready.name.clone());
@@ -526,8 +540,8 @@ impl AppState {
         self.audit(
             "repo_removed",
             Some(id.as_str()),
-            serde_json::json!({"remote_url": repo.remote_url, "tasks_deleted": tasks.len(),
-                "files_deleted": deleted_files}),
+            serde_json::json!({"remote_url": redact_url_userinfo(&repo.remote_url),
+                "tasks_deleted": tasks.len(), "files_deleted": deleted_files}),
         )
         .await;
         Ok(())

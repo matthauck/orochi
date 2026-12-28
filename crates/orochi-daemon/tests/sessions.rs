@@ -277,7 +277,7 @@ async fn whoami_reports_the_caller() {
 async fn mobile_is_denied_the_dangerous_routes() {
     let e = setup(|_| {}).await;
     let (_, tok) = e.mint("ios", "mobile").await;
-    let cases: [(&str, &str, Option<Value>); 13] = [
+    let cases: [(&str, &str, Option<Value>); 15] = [
         ("POST", "/api/claude/auth/login", Some(json!({}))),
         (
             "POST",
@@ -299,6 +299,8 @@ async fn mobile_is_denied_the_dangerous_routes() {
         ("POST", "/api/config/reload", None),
         ("POST", "/api/shutdown", None),
         ("POST", "/api/drain", None),
+        ("POST", "/api/worktrees/prune", None),
+        ("POST", "/api/worktrees/prune?dry_run=true", None),
     ];
     for (m, p, b) in cases {
         let (st, v) = e.req(&tok, m, p, b).await;
@@ -1003,6 +1005,43 @@ async fn login_code_is_single_use_and_full_only() {
         .req("", "POST", "/api/login-codes", Some(json!({"client": "x"})))
         .await;
     assert_eq!(st, 401);
+}
+
+/// A login code stops working when the session that asked for it is revoked.
+#[tokio::test]
+async fn login_code_dies_with_the_session_that_issued_it() {
+    let e = setup(|_| {}).await;
+    let code_from = |token: String| {
+        let e = &e;
+        async move {
+            let (st, v) = e
+                .req(
+                    &token,
+                    "POST",
+                    "/api/login-codes",
+                    Some(json!({"client": "browser@h"})),
+                )
+                .await;
+            assert_eq!(st, 201, "{v}");
+            v["code"].as_str().unwrap().to_string()
+        }
+    };
+    let (id, by_id) = e.mint("laptop", "full").await;
+    let (_, by_client) = e.mint("tablet", "full").await;
+    let codes = [code_from(by_id).await, code_from(by_client).await];
+    for path in [
+        format!("/api/client-sessions/{id}"),
+        "/api/client-sessions?client=tablet".into(),
+    ] {
+        let (st, v) = e.req(TOKEN, "DELETE", &path, None).await;
+        assert_eq!(st, 200, "{v}");
+    }
+    for code in codes {
+        let (st, v) = e
+            .req("", "POST", "/api/login", Some(json!({"code": code})))
+            .await;
+        assert_eq!(st, 401, "{v}");
+    }
 }
 
 #[tokio::test]

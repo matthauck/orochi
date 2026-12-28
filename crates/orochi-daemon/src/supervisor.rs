@@ -79,9 +79,9 @@ pub(crate) enum Cmd {
         attachments: Vec<orochi_harness::Attachment>,
         /// Written into a running turn ("steer now"): not a new turn.
         steer: bool,
-        /// Transcript seq of the (first) user message this starts a turn with: its checkpoint
-        /// is recorded as the message goes out.
-        seq: Option<u64>,
+        /// Transcript seqs of the user messages this hands to the agent (none for a turn sent
+        /// again). Starting a turn records the first one's checkpoint as it goes out.
+        seqs: Vec<u64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
@@ -728,7 +728,7 @@ impl AppState {
                 text,
                 attachments,
                 steer: false,
-                seq: None,
+                seqs: Vec::new(),
                 reply,
             });
             let r = match sent {
@@ -848,27 +848,35 @@ impl AppState {
         let pasted = orochi_core::normalize_spans(&text, pasted);
         // The user took over: a pending usage-limit auto-resume is not wanted any more.
         self.cancel_limit_resume(task_id).await;
-        self.note_overage_consent(task_id).await;
         let shown = Shown {
             pasted,
+            on_credits: self.using_overage(task_id).await,
             ..Shown::default()
         };
         self.send_message_inner(task_id, text, steer, attachment_ids, shown, false)
             .await
     }
 
-    /// A message typed while the plan reports extra-usage credits in use is the go-ahead to
-    /// spend them (`pause_on_overage`): the task's next turn is not paused.
-    async fn note_overage_consent(&self, task_id: &TaskId) {
+    /// Whether the plan reports extra-usage credits in use. A message typed then is the
+    /// go-ahead to spend them (`pause_on_overage`): the turn that carries it is not paused.
+    async fn using_overage(&self, task_id: &TaskId) -> bool {
         let vendor = self.task_vendor_now(task_id).await;
-        if matches!(self.store.plan_limits_for(vendor).await, Ok(Some(l)) if l.using_overage) {
-            lock(&self.overage_consent).insert(task_id.clone());
-        }
+        matches!(self.store.plan_limits_for(vendor).await, Ok(Some(l)) if l.using_overage)
     }
 
-    /// Take the task's consent to spend extra-usage credits (see `note_overage_consent`).
-    fn take_overage_consent(&self, task_id: &TaskId) -> bool {
-        lock(&self.overage_consent).remove(task_id)
+    /// Record that go-ahead with the message, once it is accepted.
+    fn allow_overage(&self, task_id: &TaskId, seq: u64) {
+        lock(&self.overage_consent).insert((task_id.clone(), seq));
+    }
+
+    /// Take the go-ahead of any of these messages; true if one of them had it.
+    fn take_overage_consent(&self, task_id: &TaskId, seqs: &[u64]) -> bool {
+        let mut consent = lock(&self.overage_consent);
+        let mut any = false;
+        for &seq in seqs {
+            any |= consent.remove(&(task_id.clone(), seq));
+        }
+        any
     }
 
     /// A message was written to the agent while it may be held in a `ci_status` wait: release
@@ -893,6 +901,23 @@ impl AppState {
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         self.send_message_inner(task_id, text, true, &[], Shown::default(), true)
+            .await
+    }
+
+    /// The "continue" of auto-resume wait `gen`, sent like
+    /// [`send_message_automated`](Self::send_message_automated) unless that wait is cancelled
+    /// before the message goes out (starting the session can take a while).
+    pub(crate) async fn send_limit_resume(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        gen: u64,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let shown = Shown {
+            limit_resume: Some(gen),
+            ..Shown::default()
+        };
+        self.send_message_inner(task_id, text, true, &[], shown, true)
             .await
     }
 
@@ -999,33 +1024,20 @@ impl AppState {
         // The task's first session is still being prepared (worktree, PR checkout, spawn): record
         // the message as queued now instead of waiting (and showing nothing) until it exists.
         if self.is_activating(task_id) {
+            self.check_still_wanted(task_id, &shown)?;
             return self
                 .queue_while_activating(task_id, text, att_refs, shown)
                 .await;
         }
         let began = Instant::now();
         let handle = self.ensure_session(task_id).await?;
-        // The repo's UserPromptSubmit hooks (a harness that runs none itself): exit 2 refuses a
-        // message a user typed, with the hook's stderr as the reason. Rule and task messages
-        // are not prompts.
-        if handle.repo_hooks && !hold_for_drain && shown.notice.is_none() {
-            let d = self
-                .run_repo_hook(
-                    task_id,
-                    &handle.session_id,
-                    "UserPromptSubmit",
-                    json!({"prompt": text}),
-                )
-                .await;
-            if d.code == 2 {
-                let why = d.stderr.trim();
-                return Err(ApiError::BadRequest(if why.is_empty() {
-                    "blocked by the repository's UserPromptSubmit hook".into()
-                } else {
-                    format!("blocked by the repository's UserPromptSubmit hook: {why}")
-                }));
+        // Rule and task messages are not prompts.
+        if !hold_for_drain && shown.notice.is_none() {
+            if let Some(why) = self.prompt_refusal(task_id, &handle, &text).await {
+                return Err(ApiError::BadRequest(why));
             }
         }
+        self.check_still_wanted(task_id, &shown)?;
         // Messages queued during activation go first (their waiter may not have run yet).
         self.adopt_pre_held(task_id, &handle);
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
@@ -1084,6 +1096,9 @@ impl AppState {
                 },
             )
             .await?;
+        if shown.on_credits {
+            self.allow_overage(task_id, entry.seq);
+        }
         self.publish(Event::TranscriptAppended {
             entry: entry.clone(),
         });
@@ -1115,6 +1130,47 @@ impl AppState {
             );
         }
         out.map(|queued| (queued, entry))
+    }
+
+    /// Why the repo's `UserPromptSubmit` hooks refuse a message a user typed (`None`: they let
+    /// it through). Only for a harness that runs no hooks itself: exit 2 refuses, with the
+    /// hook's stderr as the reason.
+    pub(crate) async fn prompt_refusal(
+        &self,
+        task_id: &TaskId,
+        handle: &SessionHandle,
+        text: &str,
+    ) -> Option<String> {
+        if !handle.repo_hooks {
+            return None;
+        }
+        let d = self
+            .run_repo_hook(
+                task_id,
+                &handle.session_id,
+                "UserPromptSubmit",
+                json!({"prompt": text}),
+            )
+            .await;
+        if d.code != 2 {
+            return None;
+        }
+        let why = d.stderr.trim();
+        Some(if why.is_empty() {
+            "blocked by the repository's UserPromptSubmit hook".into()
+        } else {
+            format!("blocked by the repository's UserPromptSubmit hook: {why}")
+        })
+    }
+
+    /// Refuse an auto-resume's message once its wait is cancelled.
+    fn check_still_wanted(&self, task_id: &TaskId, shown: &Shown) -> ApiResult<()> {
+        match shown.limit_resume {
+            Some(gen) if !self.store.limit_resume_live(task_id, gen) => {
+                Err(ApiError::Conflict("the auto-resume was cancelled".into()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Hand the message recorded as `entry` to the task's agent: write it (a new turn, or
@@ -1206,7 +1262,7 @@ impl AppState {
                     att_files.clone()
                 },
                 steer: steered,
-                seq: (!steered).then_some(entry.seq),
+                seqs: vec![entry.seq],
                 reply,
             });
             let written = match sent {
@@ -1331,6 +1387,9 @@ impl AppState {
                 },
             )
             .await?;
+        if shown.on_credits {
+            self.allow_overage(task_id, entry.seq);
+        }
         lock(&self.pre_held)
             .entry(task_id.clone())
             .or_default()
@@ -1398,6 +1457,8 @@ impl AppState {
     ) -> Vec<RestoredMessage> {
         let mut restored = Vec::with_capacity(items.len());
         for (seq, text) in items {
+            // Never seen by the agent: neither is the go-ahead typed with it.
+            self.take_overage_consent(task_id, &[seq]);
             let mut attachments = Vec::new();
             match self.store.get_transcript_entry(task_id, seq).await {
                 Ok(Some(mut e)) => {
@@ -1487,7 +1548,7 @@ impl AppState {
                     text,
                     attachments,
                     steer: false,
-                    seq: seqs.first().copied(),
+                    seqs,
                     reply,
                 })
                 .is_ok()
@@ -1616,23 +1677,8 @@ impl AppState {
         seq: u64,
     ) -> ApiResult<TranscriptEntry> {
         self.store.get_task(task_id).await?;
-        // Scheduled for a usage-window reset: "send now" hands it over at once instead. It is
-        // no longer scheduled: an ordinary queued message until it is delivered.
-        if let Some(item) = self.take_deferred(task_id, seq) {
-            if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
-                if let TranscriptKind::UserMessage { deliver_at, .. } = &mut e.kind {
-                    *deliver_at = None;
-                }
-                match self.store.upsert_transcript(&e).await {
-                    Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
-                    Err(err) => tracing::warn!(error = %err, "unscheduling a message failed"),
-                }
-            }
-            lock(&self.pre_held)
-                .entry(task_id.clone())
-                .or_default()
-                .push(item);
-            self.clone().deliver_pre_held(task_id.clone()).await;
+        // Scheduled for a usage-window reset: "send now" hands it over at once instead.
+        if self.release_deferred(task_id, seq).await? {
             return self
                 .store
                 .get_transcript_entry(task_id, seq)
@@ -1659,7 +1705,7 @@ impl AppState {
                 text: text.clone(),
                 attachments,
                 steer: true,
-                seq: None,
+                seqs: vec![seq],
                 reply,
             })
             .is_ok();
@@ -2199,7 +2245,8 @@ fn subwork_lost_message(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)
     )
 }
 
-/// How a sent message's transcript entry is shown (display only: the agent gets the text).
+/// How a sent message's transcript entry is shown (the agent gets the text), and what typing it
+/// allows.
 #[derive(Default)]
 struct Shown {
     /// Spans of the text the user pasted (normalized).
@@ -2208,6 +2255,10 @@ struct Shown {
     notice: Option<orochi_core::Notice>,
     /// Set when another task's agent sent it (`message_task`).
     from_task: Option<orochi_core::FromTask>,
+    /// The user typed it while extra-usage credits were in use (see `using_overage`).
+    on_credits: bool,
+    /// The auto-resume wait it belongs to: sent only while that is still live.
+    limit_resume: Option<u64>,
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
@@ -2406,14 +2457,17 @@ impl Runner {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Send { text, attachments, steer, seq, reply } => {
+                        Cmd::Send { text, attachments, steer, seqs, reply } => {
+                            let consented = self.state.take_overage_consent(self.tid(), &seqs);
                             if !steer {
                                 self.nudged = false;
                                 self.turn_errored = false;
                                 self.limit_seen = false;
-                                self.overage_ok = self.state.take_overage_consent(self.tid());
+                                self.overage_ok = consented;
+                            } else {
+                                self.overage_ok |= consented;
                             }
-                            if let Some(seq) = seq.filter(|_| !steer) {
+                            if let Some(&seq) = seqs.first().filter(|_| !steer) {
                                 self.record_checkpoint(seq).await;
                             }
                             if !steer {
@@ -3644,8 +3698,8 @@ impl Runner {
         self.nudged = false;
         self.turn_errored = false;
         self.limit_seen = false;
-        // Held messages are typed ones: a consent given with one of them carries over.
-        self.overage_ok = self.state.take_overage_consent(self.tid());
+        // A go-ahead typed with one of the held messages carries over.
+        self.overage_ok = self.state.take_overage_consent(self.tid(), &seqs);
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;

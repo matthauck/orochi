@@ -138,15 +138,25 @@ pub(crate) fn command(dir: &Path, args: &[&str]) -> Result<Command> {
     git_cmd(dir, args, &[])
 }
 
+/// A failed invocation. Its arguments and stderr may quote a remote URL, and the error reaches
+/// clients and logs: credentials are removed here.
+fn command_error(args: &[&str], code: Option<i32>, stderr: &str) -> GitError {
+    GitError::Command {
+        args: orochi_core::redact_url_userinfo(&args.join(" ")),
+        code,
+        stderr: orochi_core::redact_url_userinfo(stderr),
+    }
+}
+
 /// Run git, returning raw stdout. Non-zero exit becomes `GitError::Command`.
 pub(crate) async fn run_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Vec<u8>> {
     let out = git_cmd(dir, args, envs)?.output().await?;
     if !out.status.success() {
-        return Err(GitError::Command {
-            args: args.join(" "),
-            code: out.status.code(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
+        return Err(command_error(
+            args,
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        ));
     }
     Ok(out.stdout)
 }
@@ -219,11 +229,11 @@ pub(crate) async fn run_streaming(
     flush(&mut seg, on_line);
     let status = child.wait().await?;
     if !status.success() {
-        return Err(GitError::Command {
-            args: args.join(" "),
-            code: status.code(),
-            stderr: tail.into_iter().collect::<Vec<_>>().join("\n"),
-        });
+        return Err(command_error(
+            args,
+            status.code(),
+            &tail.into_iter().collect::<Vec<_>>().join("\n"),
+        ));
     }
     Ok(())
 }

@@ -184,7 +184,7 @@ impl AppState {
         }
         let at = now();
         let mut planned: Vec<(ReportItem, bool, bool)> = Vec::new(); // (item, new, share)
-        let mut supersede: Vec<(usize, ReportItemId)> = Vec::new(); // (index in planned, old)
+        let mut supersede: Vec<(ReportItemId, ReportItemId)> = Vec::new(); // (new, old)
         for (n, input) in inputs.into_iter().enumerate() {
             let bad = |m: String| ApiError::BadRequest(format!("item {}: {m}", n + 1));
             let mut it = match input.id.as_deref().map(item_ref).filter(|s| !s.is_empty()) {
@@ -300,7 +300,7 @@ impl AppState {
                 if prev.kind != ReportKind::Decision || prev.source.is_some() {
                     return Err(bad(format!("{old} is not a decision of your own")));
                 }
-                supersede.push((planned.len(), old));
+                supersede.push((it.id.clone(), old));
             }
             it.updated_at = at;
             // The same item twice in one call: the later one wins.
@@ -319,13 +319,16 @@ impl AppState {
                 self.store.save_report_item(it).await?;
             }
         }
-        for (idx, old) in &supersede {
-            let new_id = planned[*idx].0.id.clone();
+        for (new_id, old) in &supersede {
             let mut prev = self.store.get_report_item(&task.id, old).await?;
             prev.status = ReportStatus::Superseded;
-            prev.superseded_by = Some(new_id);
+            prev.superseded_by = Some(new_id.clone());
             prev.updated_at = at;
             self.store.save_report_item(&prev).await?;
+            // Also updated by this call: what is published and copied below is the new state.
+            if let Some(p) = planned.iter_mut().find(|(p, _, _)| p.id == prev.id) {
+                p.0 = prev.clone();
+            }
             self.publish(Event::ReportItem { item: prev.clone() });
             self.sync_linked(&prev).await?;
         }
