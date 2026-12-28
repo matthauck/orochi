@@ -10927,6 +10927,39 @@ async fn task_report_records_shares_answers_and_flows_down() {
         "{first}"
     );
     assert!(!first.contains("in their own table"), "superseded: {first}");
+
+    // One item named twice in a call, the second time superseding one the same call updates.
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [{"kind": "decision", "status": "settled", "title": "Old choice",
+                          "share_with_parent": true}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let old = v["items"][0]["id"].as_str().unwrap().to_string();
+    let (st, v) = report(
+        &kid_session,
+        json!({"items": [
+            {"id": newer, "title": "Keep items in the transcript"},
+            {"id": newer, "supersedes": old},
+            {"id": old, "detail": "Why it went."}
+        ]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let row = list(&kid)
+        .await
+        .into_iter()
+        .find(|i| i["id"] == old.as_str())
+        .unwrap();
+    assert_eq!(row["superseded_by"], newer.as_str(), "{row}");
+    assert_eq!(row["status"], "superseded", "{row}");
+    let linked = list(&top)
+        .await
+        .into_iter()
+        .find(|i| i["source"]["item_id"] == old.as_str())
+        .unwrap();
+    assert_eq!(linked["status"], "superseded", "{linked}");
 }
 
 /// A comment on a report item: a thread like a diff comment's, named in the steer by the item's
