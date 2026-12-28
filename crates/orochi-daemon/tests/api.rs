@@ -6744,6 +6744,22 @@ impl Env {
 }
 
 #[tokio::test]
+async fn a_task_holds_only_so_many_bytes_of_attachments() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let dir = e.state.info.data_dir.join("attachments").join(&tid);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Sparse: its length counts, the disk does not fill.
+    std::fs::File::create(dir.join("earlier.bin"))
+        .unwrap()
+        .set_len(2 * 1024 * 1024 * 1024)
+        .unwrap();
+    let (st, v) = e.upload(&tid, "text/plain", b"one more".to_vec()).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("2 GB per task"), "{v}");
+}
+
+#[tokio::test]
 async fn attachments_upload_serve_and_deliver_in_order() {
     let fake = FakeHarness::scripted(vec![working_turn()]);
     let (e, tid) = running_task(fake.clone()).await;
