@@ -184,6 +184,8 @@ pub struct AppState {
     pub(crate) terminals: Mutex<HashMap<TaskId, Arc<crate::terminal::Term>>>,
     /// Held while a terminal starts, so two clients opening one at once share it.
     pub(crate) terminal_start: tokio::sync::Mutex<()>,
+    /// Most terminals open at once ([`crate::terminal::MAX_TERMINALS`]; tests lower it).
+    pub terminal_limit: std::sync::atomic::AtomicUsize,
     /// The user's login-shell environment, the base for agent sessions and `!` commands.
     /// Inactive until [`crate::run`] activates it, so tests stay hermetic.
     pub user_env: Arc<crate::userenv::UserEnv>,
@@ -319,6 +321,7 @@ impl AppState {
                 shell_runs: Mutex::new(HashMap::new()),
                 terminals: Mutex::new(HashMap::new()),
                 terminal_start: tokio::sync::Mutex::new(()),
+                terminal_limit: std::sync::atomic::AtomicUsize::new(crate::terminal::MAX_TERMINALS),
                 user_env: Arc::new(crate::userenv::UserEnv::new()),
                 drain: Mutex::new(None),
                 claude_auth: Default::default(),
