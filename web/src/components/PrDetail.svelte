@@ -423,7 +423,8 @@
   .md :global(li.task) { list-style: none; margin-left: -18px; }
   .md :global(blockquote) { margin: 4px 0; padding: 0 10px; border-left: 3px solid var(--border-strong); color: var(--fg-dim); }
   .md :global(a) { color: var(--accent); }
-  .md :global(table) { border-collapse: collapse; margin: 6px 0; font-size: 0.95em; }
+  .md :global(img) { max-width: 100%; height: auto; }
+  .md :global(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 6px 0; font-size: 0.95em; }
   .md :global(th), .md :global(td) { border: 1px solid var(--border); padding: 2px 8px; }
   .md :global(hr) { border: 0; border-top: 1px solid var(--border); }
   .desc.clamp { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
@@ -446,8 +447,6 @@
     .link { min-height: 44px; padding: 0 var(--sp-2); text-align: left; overflow-wrap: anywhere; }
     .checks li, .reviewers li { padding: 8px 0; flex-wrap: wrap; }
     .checks .mono { overflow-wrap: anywhere; min-width: 0; }
-    .md :global(table) { display: block; max-width: 100%; overflow-x: auto; }
-    .md :global(img) { max-width: 100%; height: auto; }
     .rquiet > summary, .rthread > summary { padding: 10px 0; min-height: 44px; box-sizing: border-box; }
     summary { min-height: 44px; display: list-item; padding-top: 10px; box-sizing: border-box; }
     .thread .ch .link { white-space: normal; }

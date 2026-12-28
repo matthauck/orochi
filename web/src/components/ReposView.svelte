@@ -244,8 +244,8 @@
   .add input { flex: 1; min-width: 0; }
   .repo { border: 1px solid transparent; border-radius: var(--r-lg); padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
   .repo.failed { border-color: color-mix(in srgb, var(--err) 50%, transparent); }
-  .main { display: flex; align-items: center; gap: 10px; }
-  .open { background: none; border: 0; padding: 0; cursor: pointer; color: inherit; text-align: left; }
+  .main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .open { overflow-wrap: anywhere; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; text-align: left; }
   .open:disabled { cursor: default; }
   .open:hover:not(:disabled) strong { text-decoration: underline; }
   .stats { margin-top: 4px; display: flex; gap: 14px; flex-wrap: wrap; }
@@ -260,8 +260,7 @@
     .add { flex-wrap: wrap; }
     .add input { flex: 1 1 100%; min-height: 44px; }
     .add button { flex: 1; }
-    .main { flex-wrap: wrap; row-gap: 4px; }
-    .open { min-height: 44px; padding: 0 var(--sp-1); overflow-wrap: anywhere; flex: 1 1 60%; }
+    .open { min-height: 44px; padding: 0 var(--sp-1); flex: 1 1 60%; }
     .main .grow { display: none; }
     .main > :global(button) { flex: 1 1 auto; }
     .move { min-height: 44px; min-width: 0; flex: 1 1 100%; }
