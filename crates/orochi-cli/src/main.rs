@@ -1563,7 +1563,9 @@ async fn attach(ctx: Ctx, needle: &str) -> anyhow::Result<()> {
         target: v["target"].as_str().unwrap_or_default().to_string(),
         socket: v["socket"].as_str().map(str::to_string),
     };
-    let tmux = v["tmux_bin"].as_str().unwrap_or("tmux");
+    // The program run here is this machine's own `tmux_bin`, never one the daemon names: the
+    // daemon may be on another host, and only says which session to show.
+    let tmux = ctx.config.tmux_bin.as_str();
     // Inside tmux on the same server, switch instead of nesting a client. (A different server,
     // `-L`, cannot be switched to, so nesting is unavoidable there.)
     let argv = if std::env::var_os("TMUX").is_some() && target.socket.is_none() {

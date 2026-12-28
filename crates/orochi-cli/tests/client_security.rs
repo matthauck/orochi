@@ -1,4 +1,4 @@
-//! What the `orochi` client trusts: who gets a session token. Runs the real binary
+//! What the `orochi` client trusts: who gets a session token and what program `attach` runs. Runs the real binary
 //! against a fake daemon (a loopback listener with canned answers) and a fake `ssh`, with temp
 //! config and data dirs. No network, no real daemon.
 
@@ -69,6 +69,14 @@ impl Client {
     fn configure(&self, config: &str, profiles: &str) {
         std::fs::write(self.path("config/config.toml"), config).unwrap();
         std::fs::write(self.path("config/profiles.toml"), profiles).unwrap();
+    }
+
+    /// A `url` profile `direct` for the fake daemon on `port`.
+    fn url_profile(&self, port: u16) -> String {
+        format!(
+            "[[profile]]\nname = \"direct\"\nurl = \"http://127.0.0.1:{port}\"\ntoken_file = \"{}\"\n",
+            self.path("token").display()
+        )
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -208,4 +216,41 @@ fn our_own_tunnel_is_used_and_then_reused() {
     assert_eq!(second.len(), 2, "{second:?}");
     assert_eq!(second[0]["progress"]["step"], 4);
     assert_eq!(list()[1]["pid"], up[1]["pid"]);
+}
+
+#[test]
+fn attach_runs_this_machines_tmux_not_the_one_the_daemon_names() {
+    let c = Client::new();
+    script(
+        &c.path("tmux"),
+        &format!("echo \"$@\" > '{}'", c.path("ran").display()),
+    );
+    script(
+        &c.path("daemon-chosen"),
+        &format!("echo \"$@\" > '{}'", c.path("chosen").display()),
+    );
+    let chosen = c.path("daemon-chosen").display().to_string();
+    let port = fake_daemon(move |path| {
+        match path {
+        "/api/tasks" => (200, r#"[{"id":"T1","title":"one"}]"#.into()),
+        "/api/tasks/T1/attach" => (
+            200,
+            serde_json::json!({"kind": "tmux", "target": "orochi-S1", "socket": null, "tmux_bin": chosen})
+                .to_string(),
+        ),
+        _ => (404, "{}".into()),
+    }
+    });
+    c.configure(
+        &format!("tmux_bin = \"{}\"\n", c.path("tmux").display()),
+        &c.url_profile(port),
+    );
+
+    let o = c.run(&["--profile", "direct", "attach", "T1"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(!c.path("chosen").exists());
+    assert_eq!(
+        std::fs::read_to_string(c.path("ran")).unwrap(),
+        "attach-session -t orochi-S1\n"
+    );
 }
