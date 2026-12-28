@@ -8461,7 +8461,16 @@ async fn recover_continues_steered_tasks_and_delivers_held_messages() {
                 .any(|s| s.contains("held for later"))
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // `recover` has recorded all it sends; the notice may wait behind the held message's turn,
+        // whose end takes a git snapshot first. Settled = nothing queued and no turn running.
+        wait_for("all messages delivered, idle", || async {
+            user_messages(&e, &tid)
+                .await
+                .iter()
+                .all(|(_, queued, _)| !queued)
+                && e.task(&tid).await["agent_state"] == "idle"
+        })
+        .await;
         let after: Vec<String> = e.fake.sent().into_iter().skip(sent_before).collect();
         let n = |needle: &str| after.iter().filter(|s| s.contains(needle)).count();
         assert_eq!(
