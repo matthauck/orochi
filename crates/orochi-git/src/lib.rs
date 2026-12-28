@@ -48,8 +48,8 @@ pub use repo::{
 };
 pub use seed::awaits_first_push;
 pub use slot::{
-    base_branch_exists, base_branches, fetch, fetch_pr_head, is_untrusted_checkout, live_base,
-    merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr, refresh_slot_to_pr_head,
+    base_branch_exists, base_branches, carries_commit, fetch, fetch_pr_head, is_untrusted_checkout,
+    live_base, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr, refresh_slot_to_pr_head,
     release_slot, set_untrusted_checkout, slot_status, Checkout, PrepareResult, ReleaseOutcome,
     SlotStatus, UNTRUSTED_MARKER,
 };

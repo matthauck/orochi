@@ -65,6 +65,7 @@ mod task_settings;
 mod task_tree;
 mod tasks;
 mod terminal;
+mod trust;
 pub mod turn_end;
 pub mod userenv;
 pub mod webhook;

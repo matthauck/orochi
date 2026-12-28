@@ -502,6 +502,13 @@ impl AppState {
         new.model = src.model.clone();
         new.effort = src.effort.clone();
         let task = self.store.create_task(&new).await?;
+        // The fork gets the source's files and conversation: it is no more trusted.
+        if let Some(n) = self.store.task_trust(task_id).await?.checkout_pr {
+            self.store.set_checkout_pr(&task.id, n).await?;
+        }
+        if !src.kind.untrusted_checkout() && self.untrusted(&src).await.is_some() {
+            self.store.set_task_untrusted(&task.id).await?;
+        }
         let activation = self.begin_activation(&task.id);
         if want_slot {
             self.store
@@ -586,15 +593,11 @@ impl AppState {
         let branch = self.neutral_branch(&task);
         orochi_git::create_branch_at(&repo.bare_path, &branch, head).await?;
         let slot = self.acquire_slot(&repo, SlotOwner::Task(&task)).await?;
+        let checkout = self.checkout_for(&task).await;
         let prep = async {
-            let prep = orochi_git::prepare_slot(
-                &slot.path,
-                &branch,
-                &repo.default_branch,
-                &cfg,
-                crate::tasks::checkout_for(&task),
-            )
-            .await?;
+            let prep =
+                orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg, checkout)
+                    .await?;
             orochi_git::restore_tree(&slot.path, snapshot).await?;
             Ok::<_, ApiError>(prep)
         }

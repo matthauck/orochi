@@ -127,6 +127,9 @@ pub struct SessionHandle {
     /// The harness runs none of the repo's own Claude hooks (`HarnessCapabilities::stop_hook`
     /// is false), so the daemon does ([`crate::repo_hooks`]).
     repo_hooks: bool,
+    /// Launched as for an untrusted checkout ([`crate::trust`]). One launched trusted whose
+    /// task turns untrusted is restarted before it gets anything more.
+    pub(crate) untrusted: bool,
     /// The runner left its loop: the process is gone or going, and nothing sent to `tx` is
     /// read any more. Set before the runner's cleanup (`Runner::finish`), which still holds the
     /// handle registered for a while; [`AppState::ensure_session`] never hands out a closed
@@ -279,6 +282,12 @@ impl AppState {
         self.enforce_capacity().await;
         let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
         let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
+        // A PR head under review, or any checkout holding code from someone else's fork: none
+        // of its project settings, hooks or MCP servers load, on this and every later launch
+        // (resume, respawn after the worktree moved to new pushes). The marker check also
+        // catches a checkout that still holds such code whatever the task's record says.
+        let untrusted = self.settle_trust(task, Some(&session.id)).await.is_some()
+            || orochi_git::is_untrusted_checkout(cwd).await;
         // Codex has none of claude's tools (EnterWorktree, TodoWrite, SendMessage, subagents):
         // its prompt says nothing about them. claude's text is unchanged.
         let codex = crate::tasks::harness_vendor(&session.harness) == orochi_core::Vendor::OpenAi;
@@ -338,8 +347,6 @@ impl AppState {
                 // AGENTS.md, and does not find the clone root's files at all.
                 let slot = self.store.slot_for_task(&task.id).await.ok().flatten();
                 let slot_dir = slot.as_ref().map(|s| s.path.as_path());
-                let untrusted =
-                    task.kind.untrusted_checkout() || orochi_git::is_untrusted_checkout(cwd).await;
                 let slot_dir = slot_dir.filter(|_| !untrusted);
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
                 if let (Some(sec), Some(p)) = (
@@ -381,12 +388,7 @@ impl AppState {
                 tracing::warn!(task = %task.id, error = %e, "could not create attachment dir")
             }
         }
-        // A PR head under review is someone else's code: none of its project settings, hooks
-        // or MCP servers load, on this and every later launch (resume, respawn after the
-        // worktree moved to new pushes). The marker check also catches a slot that still
-        // holds such code whatever the task's kind.
-        spec.untrusted_workspace =
-            task.kind.untrusted_checkout() || orochi_git::is_untrusted_checkout(cwd).await;
+        spec.untrusted_workspace = untrusted;
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
         // The session's backend was fixed by the task's first session. If the effective model
@@ -497,6 +499,7 @@ impl AppState {
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
             closed: AtomicBool::new(false),
+            untrusted,
             repo_hooks: self
                 .harness_for(&session.harness)
                 .map(|h| !h.capabilities().stop_hook)
@@ -623,7 +626,16 @@ impl AppState {
         // login-shell environment), so taking it here made every message wait for any task's
         // session to start.
         if let Some(h) = self.live_session_handle(task_id).await {
-            return Ok(h);
+            if h.untrusted || !self.turned_untrusted(task_id).await {
+                return Ok(h);
+            }
+            self.enforce_trust(task_id).await;
+            // A running turn is interrupted and restarted when it ends; the caller's message
+            // waits for that.
+            if h.running() {
+                return Ok(h);
+            }
+            self.shutdown_session(&h, ExitMode::Reap).await;
         }
         let waited = Instant::now();
         let _g = self.spawn_lock.lock().await;
@@ -676,6 +688,39 @@ impl AppState {
         }
         self.spawn_session(&task, &cwd, &session, resume.as_deref(), None, None)
             .await
+    }
+
+    async fn turned_untrusted(&self, task_id: &TaskId) -> bool {
+        match self.store.get_task(task_id).await {
+            Ok(task) => self.untrusted(&task).await.is_some(),
+            Err(_) => false,
+        }
+    }
+
+    /// Replace a session launched trusted whose task no longer is: a running turn is
+    /// interrupted and nothing more is delivered to the old process.
+    pub(crate) fn restart_untrusted(self: &Arc<Self>, handle: Arc<SessionHandle>) {
+        handle.request_restart();
+        tokio::spawn(self.clone().restart_untrusted_task(handle));
+    }
+
+    /// Boxed: it starts a session, which can end up here again.
+    fn restart_untrusted_task(
+        self: Arc<Self>,
+        handle: Arc<SessionHandle>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if handle.running() {
+                // The turn's end restarts it.
+                if let Err(e) = self.interrupt(&handle.task_id, true).await {
+                    tracing::warn!(task = %handle.task_id, error = %e, "interrupt failed");
+                }
+            } else {
+                let held = handle.take_held();
+                self.shutdown_session(&handle, ExitMode::Reap).await;
+                self.redeliver_held(handle.task_id.clone(), held).await;
+            }
+        })
     }
 
     /// The task's registered session unless it is [closed](SessionHandle::is_closed). A closed
@@ -3599,6 +3644,7 @@ impl Runner {
                         .await?;
                 }
                 has_pr = true;
+                self.state.enforce_trust(tid).await;
             }
         }
         if has_pr {
@@ -3631,7 +3677,16 @@ impl Runner {
                     || Some(p.head_ref.as_str()) == task.branch.as_deref())
         });
         if let Some(p) = synced {
-            return Some(p.number);
+            let rev = slot_branch
+                .or(task.branch.as_deref())
+                .map(|b| format!("refs/heads/{b}"));
+            if self
+                .state
+                .may_link_by_name(repo, p.number, &p.head_sha, rev.as_deref())
+                .await
+            {
+                return Some(p.number);
+            }
         }
         let entries = store.list_transcript(&task.id, 0, None).await.ok()?;
         let found = crate::branches::pr_in_transcript(&entries, &full, true)?;

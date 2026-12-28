@@ -353,6 +353,9 @@ impl crate::state::AppState {
         let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
             return Dispatched::default();
         };
+        if self.untrusted(&task).await.is_some() {
+            return Dispatched::default();
+        }
         let cwd = match self.store.slot_for_task(task_id).await {
             Ok(Some(slot)) => slot.path,
             _ => repo.root_path.clone(),

@@ -376,6 +376,19 @@ pub async fn fetch(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether `rev` holds commit `sha` as more than default-branch history: `sha` is an ancestor
+/// of `rev` and not of `origin/<default_branch>`. False when git cannot say.
+pub async fn carries_commit(dir: &Path, rev: &str, sha: &str, default_branch: &str) -> bool {
+    if sha.is_empty() || sha.starts_with('-') || rev.starts_with('-') {
+        return false;
+    }
+    let ancestor =
+        |of: String| async move { succeeds(dir, &["merge-base", "--is-ancestor", sha, &of]).await };
+    let origin = format!("refs/remotes/origin/{default_branch}");
+    matches!(ancestor(rev.to_string()).await, Ok(true))
+        && !matches!(ancestor(origin).await, Ok(true))
+}
+
 /// merge-base(branch, origin/<default>); call again after a fetch to refresh the base.
 pub async fn merge_base(dir: &Path, branch: &str, default_branch: &str) -> Result<String> {
     let origin_default = format!("refs/remotes/origin/{default_branch}");

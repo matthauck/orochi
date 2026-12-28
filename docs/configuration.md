@@ -179,6 +179,10 @@ Actions: `start_task`, `wake_task`, `notify`, `tag`. Agent prompts are static te
 
 Rules never touch the forge themselves: they start or wake agent sessions (which run in your permission mode), notify and tag. Agent sessions use a token that is accepted on `/internal/*` only.
 
+## Untrusted checkouts
+
+Review and triage tasks, and any task on a pull request from someone else's fork, have an untrusted checkout: no `.orochi/repo.toml` setup or teardown hooks, and none of the project's Claude settings, hooks or MCP servers. There is no setting to turn this off. A fork counts as yours when its owner is your login on the forge, ignoring case; see [SECURITY.md](../SECURITY.md#other-peoples-code) for exactly which pull requests count and what is not covered.
+
 ## Shell commands (`!`)
 
 A message starting with `!` in the web or TUI message box runs the rest as a shell command in the task's worktree instead of going to the agent (`POST /api/tasks/:id/shell`, see `docs/api.md`). It runs as `$SHELL -c` with your login-shell environment (see [Environment of agent sessions](#environment-of-agent-sessions)), without a terminal and with stdin closed, so prompts (sudo, git credentials) fail instead of hanging. The agent never sees the command or its output unless you use "Send to agent" on it, which puts the command, output and exit status into your message.

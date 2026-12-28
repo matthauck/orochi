@@ -1538,3 +1538,276 @@ async fn pr_commands_are_edited_in_config_toml_and_reloaded() {
     assert_eq!(respond["do"]["wake_task"]["prompt"], "/respond-pr");
     assert_eq!(e.state.config().pr_commands.debounce_secs, 7);
 }
+
+// ---- Pull requests from forks ----
+
+/// PR #1 by carol with its head in `head_repo`; my review is requested, so it is mirrored.
+fn pr_1_from(head_repo: Option<&str>) -> orochi_forge::PrDetail {
+    let mut pr = review_requested_pr("carol", 1);
+    pr.head_repo = head_repo.map(str::to_string);
+    pr
+}
+
+/// PR #1 with its head in `head_repo`, synced, on a registered repo with repo hooks.
+async fn repo_with_pr_from(e: &Env, head_repo: Option<&str>) -> (String, PathBuf) {
+    let rid = e.add_repo().await;
+    let marks = with_repo_hooks(e).await;
+    e.poll().await; // baseline
+    e.forge.set_pr(pr_1_from(head_repo));
+    e.poll().await;
+    (rid, marks)
+}
+
+/// Start a task and wait for its first turn to end. Returns its id.
+async fn started_task(e: &Env, path: &str, body: Value) -> String {
+    let (st, t) = e.post(path, body).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(e, &tid).await;
+    tid
+}
+
+async fn work_task_on_pr_1(e: &Env) -> String {
+    let body = json!({"kind": "work", "prompt": "fix it"});
+    started_task(e, "/api/prs/github/origin/proj/1/task", body).await
+}
+
+async fn task_worktree(e: &Env, tid: &str) -> PathBuf {
+    let slot = e.state.store.slot_for_task(&tid.into()).await.unwrap();
+    slot.expect("a worktree").path
+}
+
+/// The "runs untrusted" notes in the task's transcript.
+async fn untrusted_notes(e: &Env, tid: &str) -> Vec<String> {
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["text"].as_str())
+        .filter(|t| t.starts_with("This task runs untrusted:"))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn assert_runs_untrusted(e: &Env, tid: &str, marks: &Path, why: &str) {
+    assert!(!marks.join("setup").exists(), "setup hook ran");
+    let specs = e.fake.specs();
+    assert!(specs.iter().all(|s| s.untrusted_workspace), "{specs:?}");
+    assert!(orochi_git::is_untrusted_checkout(&task_worktree(e, tid).await).await);
+    let notes = untrusted_notes(e, tid).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(why), "{notes:?}");
+}
+
+async fn assert_runs_trusted(e: &Env, tid: &str) {
+    let specs = e.fake.specs();
+    assert!(specs.iter().all(|s| !s.untrusted_workspace), "{specs:?}");
+    assert!(!orochi_git::is_untrusted_checkout(&task_worktree(e, tid).await).await);
+    assert!(untrusted_notes(e, tid).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_work_task_on_a_fork_pr_runs_untrusted() {
+    let e = setup("").await;
+    let (_, marks) = repo_with_pr_from(&e, Some("carol/proj")).await;
+    let tid = work_task_on_pr_1(&e).await;
+    assert_runs_untrusted(&e, &tid, &marks, "carol's fork").await;
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/archive"),
+            json!({"force": true, "branch": "delete"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert!(!marks.join("teardown").exists(), "teardown hook ran");
+}
+
+#[tokio::test]
+async fn a_work_task_on_a_pr_of_a_deleted_fork_runs_untrusted() {
+    let e = setup("").await;
+    let (_, marks) = repo_with_pr_from(&e, None).await;
+    let tid = work_task_on_pr_1(&e).await;
+    assert_runs_untrusted(&e, &tid, &marks, "is gone").await;
+}
+
+/// A task made for a PR the mirror does not hold (yet).
+#[tokio::test]
+async fn a_task_created_for_an_unsynced_pr_runs_untrusted() {
+    let e = setup("").await;
+    let rid = e.add_repo().await;
+    let marks = with_repo_hooks(&e).await;
+    let t = e
+        .state
+        .create_task(orochi_daemon::CreateTask {
+            repo_id: orochi_core::RepoId(rid),
+            title: None,
+            prompt: "x".into(),
+            attachments: vec![],
+            kind: None,
+            pr_number: Some(1),
+            harness: None,
+            settings: Default::default(),
+            worktree: false,
+        })
+        .await
+        .unwrap();
+    let tid = t.task.id.to_string();
+    wait_idle(&e, &tid).await;
+    assert_runs_untrusted(&e, &tid, &marks, "has not synced PR #1").await;
+}
+
+#[tokio::test]
+async fn work_tasks_on_the_users_own_pr_heads_stay_trusted() {
+    // A branch of the base repository, and of the user's own fork (logins ignore case).
+    for head in ["origin/proj", "ME/proj"] {
+        let e = setup("").await;
+        let (_, marks) = repo_with_pr_from(&e, Some(head)).await;
+        let tid = work_task_on_pr_1(&e).await;
+        assert!(marks.join("setup").exists(), "{head}");
+        assert_runs_trusted(&e, &tid).await;
+    }
+}
+
+/// A task of the user's own, on `branch-1`, with a commit of its own.
+async fn own_task_on_branch_1(e: &Env, rid: &str) -> (String, PathBuf) {
+    let body = json!({"repo_id": rid, "prompt": "x", "worktree": true});
+    let tid = started_task(e, "/api/tasks", body).await;
+    let wt = task_worktree(e, &tid).await;
+    git(&wt, &["switch", "-qc", "branch-1"]);
+    std::fs::write(wt.join("mine.rs"), "fn mine() {}\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-qm", "mine"]);
+    let patch = orochi_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    e.state
+        .store
+        .update_task(&tid.as_str().into(), &patch)
+        .await
+        .unwrap();
+    (tid, wt)
+}
+
+async fn follow_up(e: &Env, tid: &str) {
+    let turns = e.get(&format!("/api/tasks/{tid}")).await.1["turn_count"]
+        .as_u64()
+        .unwrap();
+    let url = format!("/api/tasks/{tid}/messages");
+    let (st, v) = e.post(&url, json!({"text": "go on"})).await;
+    assert!(st < 300, "{v}");
+    wait_for("the next turn", || async {
+        let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+        t["turn_count"].as_u64() > Some(turns) && t["agent_state"] == "idle"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_task_of_my_own_stays_trusted_when_its_branch_gets_a_pr() {
+    // Pushed to the repository, or to my own fork.
+    for head in ["origin/proj", "me/proj"] {
+        let e = setup("").await;
+        let rid = e.add_repo().await;
+        e.poll().await;
+        let (tid, wt) = own_task_on_branch_1(&e, &rid).await;
+        let mut pr = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+        pr.head_repo = Some(head.into());
+        pr.head_sha = git(&wt, &["rev-parse", "HEAD"]);
+        e.forge.set_pr(pr);
+        wait_for("the PR linked", || async {
+            e.poll().await;
+            e.get(&format!("/api/tasks/{tid}")).await.1["pr_number"] == 1
+        })
+        .await;
+        follow_up(&e, &tid).await;
+        assert_eq!(e.fake.specs().len(), 1, "{head}: no restart");
+        assert_runs_trusted(&e, &tid).await;
+    }
+}
+
+#[tokio::test]
+async fn a_task_that_takes_on_a_forks_commits_is_restarted_untrusted() {
+    let e = setup("").await;
+    let rid = e.add_repo().await;
+    e.poll().await;
+    let body = json!({"repo_id": rid, "prompt": "x", "worktree": true});
+    let tid = started_task(&e, "/api/tasks", body).await;
+    assert!(!e.fake.specs()[0].untrusted_workspace);
+    // The agent checks out the fork's commits.
+    let wt = task_worktree(&e, &tid).await;
+    let url = e.remote.display().to_string();
+    git(&wt, &["fetch", "-q", &url, "refs/pull/1/head"]);
+    git(&wt, &["switch", "-qc", "branch-1", "FETCH_HEAD"]);
+    let mut pr = pr_1_from(Some("carol/proj"));
+    pr.head_sha = git(&wt, &["rev-parse", "HEAD"]);
+    e.forge.set_pr(pr);
+    e.poll().await;
+    // The next turn's end links the task to the PR of the branch it is on.
+    follow_up(&e, &tid).await;
+    wait_for("the task noted", || async {
+        !untrusted_notes(&e, &tid).await.is_empty()
+    })
+    .await;
+    assert_eq!(e.get(&format!("/api/tasks/{tid}")).await.1["pr_number"], 1);
+    assert!(orochi_git::is_untrusted_checkout(&wt).await);
+    follow_up(&e, &tid).await;
+    let specs = e.fake.specs();
+    assert_eq!(specs.len(), 2, "a new session");
+    assert!(specs[1].untrusted_workspace);
+    assert_eq!(untrusted_notes(&e, &tid).await.len(), 1, "told once");
+
+    // Switching back to a branch of its own does not make it trusted again.
+    git(&wt, &["switch", "-qc", "other", "origin/main"]);
+    follow_up(&e, &tid).await;
+    assert!(e.fake.specs().iter().skip(1).all(|s| s.untrusted_workspace));
+}
+
+#[tokio::test]
+async fn a_forks_branch_name_alone_links_no_task() {
+    let e = setup("").await;
+    let rid = e.add_repo().await;
+    e.poll().await;
+    let (tid, _) = own_task_on_branch_1(&e, &rid).await;
+    e.forge.set_pr(pr_1_from(Some("carol/proj")));
+    e.poll().await;
+    e.poll().await;
+    let (st, _) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(st, 200, "the PR is mirrored");
+    follow_up(&e, &tid).await;
+    let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert!(t["pr_number"].is_null(), "{t}");
+    assert_runs_trusted(&e, &tid).await;
+}
+
+#[tokio::test]
+async fn a_fork_of_an_untrusted_task_is_untrusted() {
+    let e = setup("").await;
+    let (_, marks) = repo_with_pr_from(&e, Some("carol/proj")).await;
+    let tid = work_task_on_pr_1(&e).await;
+    let (st, f) = e.post(&format!("/api/tasks/{tid}/fork"), json!({})).await;
+    assert_eq!(st, 201, "{f}");
+    let fid = f["task"]["id"].as_str().unwrap().to_string();
+    // However the fork has lost its PR.
+    let patch = orochi_store::TaskPatch {
+        pr_number: Some(None),
+        ..Default::default()
+    };
+    e.state
+        .store
+        .update_task(&fid.as_str().into(), &patch)
+        .await
+        .unwrap();
+    wait_for("the fork's worktree marked", || async {
+        match e.state.store.slot_for_task(&fid.as_str().into()).await {
+            Ok(Some(s)) => orochi_git::is_untrusted_checkout(&s.path).await,
+            _ => false,
+        }
+    })
+    .await;
+    follow_up(&e, &fid).await;
+    let specs = e.fake.specs();
+    assert!(specs.iter().all(|s| s.untrusted_workspace), "{specs:?}");
+    assert!(!marks.join("setup").exists(), "setup hook ran");
+}

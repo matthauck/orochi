@@ -638,6 +638,9 @@ impl AppState {
                     }
                 }
                 if let Some(t) = found {
+                    // Waking a task for a PR from someone else's fork makes it untrusted,
+                    // before the PR's text reaches it.
+                    self.enforce_trust(&t.id).await;
                     let mut detail = "sent message to existing task".to_string();
                     if matches!(n.event, ForgeEvent::PushedToPr { .. })
                         && kind_matches(Some(TaskKind::Review), t.kind)

@@ -16,9 +16,13 @@ orochi runs coding agents on your machine. Read this before pointing it at code 
 - **Scopes**: a `mobile` session cannot open a shell, attach, approve permissions or change settings, and agents it starts run under the auto-mode classifier. Mint sessions for other devices with the narrowest scope that works.
 - **Remote access** goes over SSH tunnels. On restricted SSH keys, keep `permitopen="127.0.0.1:<daemon port>"`, or the key may forward to the daemon's Unix socket and be trusted as you, and add `permitlisten="localhost:1"` to limit remote forwards. See [docs/remote.md](docs/remote.md#restricted-keys).
 
-## Pull request review tasks
+## Other people's code
 
-Review tasks check out other people's code. They ignore the PR's own project Claude settings, hooks and MCP servers, and don't run setup hooks. The mark saying a worktree holds such code is kept where an agent's file tools and Codex's sandbox cannot write it, and a checkout that git cannot read is treated as untrusted. The review agent can still run the PR's code (tests, builds) if the classifier allows it, and that code runs as you. Review untrusted PRs accordingly.
+A task's checkout is **untrusted** when it is a review or triage task, or when it works on a pull request whose head is in a fork that is not yours. That holds for every task kind, however the task was made. An untrusted checkout ignores the project's own Claude settings, hooks and MCP servers, and runs no setup or teardown hooks. The task is told when a work task runs this way.
+
+- **Whose fork.** A head in the base repository, or in a repository owned by your login on that forge, is yours. Anything else is not, including a fork of an organization you belong to. For a task made from a pull request, not knowing also counts as untrusted: the PR is not synced, its fork was deleted, or your login is unknown. A task that started on a branch of its own and got a PR later stays trusted unless the head is known to be elsewhere, and a fork's branch name alone does not link its PR to your task.
+- **It stays.** Once a task has held a fork's code it stays untrusted, whatever branch it moves to. The mark saying a worktree holds such code is kept where an agent's file tools and Codex's sandbox cannot write it, and a checkout that git cannot read is treated as untrusted.
+- **Not covered.** The agent can still run the checkout's code (tests, builds) if the classifier allows it, and that code runs as you. Build caches such as the Bazel pool are shared with your other tasks. A task that an untrusted agent starts or messages is judged by its own checkout, not by who asked. Review untrusted PRs accordingly.
 
 ## Untrusted repositories
 

@@ -1719,14 +1719,27 @@ impl AppState {
                 orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage
             ) && t.pr_number.is_none_or(|n| n == pr.number)
         };
+        // A fork chooses its branch name: the name alone does not make its PR a task's.
+        let named = match self.store.get_repo(repo_id).await {
+            Ok(repo) => {
+                let branch = format!("refs/heads/{}", pr.head_ref);
+                self.may_link_by_name(&repo, pr.number, &pr.head_sha, Some(&branch))
+                    .await
+            }
+            Err(_) => false,
+        };
         let mut tasks: Vec<_> = all
             .iter()
-            .filter(|t| is_work(t) && t.branch.as_deref() == Some(pr.head_ref.as_str()))
+            .filter(|t| {
+                is_work(t)
+                    && t.branch.as_deref() == Some(pr.head_ref.as_str())
+                    && (named || t.pr_number == Some(pr.number))
+            })
             .cloned()
             .collect();
         // The agent may have switched branches since the task was created: the worktree's
         // current branch is what counts.
-        if tasks.is_empty() {
+        if tasks.is_empty() && named {
             if let BranchHolder::Task(id) = self.branch_holder(repo_id, &pr.head_ref).await {
                 if let Some(t) = all.iter().find(|t| t.id == id && is_work(t)) {
                     tasks.push(t.clone());
@@ -1822,6 +1835,15 @@ impl AppState {
         let Some(repo_id) = view.repo_id else {
             return false;
         };
+        // A PR some task checked out: whose code that was is judged from it.
+        if self
+            .store
+            .pr_is_a_checkout(&repo_id, pr.number)
+            .await
+            .unwrap_or(true)
+        {
+            return true;
+        }
         // A PR some task worked on before switching to another branch.
         if self
             .store
@@ -1837,7 +1859,7 @@ impl AppState {
         }
     }
 
-    async fn link_branch_tasks(&self, pr: &PullRequest) {
+    async fn link_branch_tasks(self: &Arc<Self>, pr: &PullRequest) {
         let Ok(view) = self.pr_view(pr.clone()).await else {
             return;
         };
@@ -1860,7 +1882,8 @@ impl AppState {
                         tracing::warn!(task = %t.id, error = %e, "recording the task branch failed");
                     }
                     // The PR now exists: the task status turns "ready for PR" into "in review".
-                    self.emit_task_updated_quiet(&t.id).await
+                    self.emit_task_updated_quiet(&t.id).await;
+                    self.enforce_trust(&t.id).await;
                 }
                 Err(e) => tracing::warn!(task = %t.id, error = %e, "linking task to PR failed"),
             }
