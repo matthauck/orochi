@@ -6,6 +6,12 @@
 //! output redirection except to `/dev/null` or a descriptor (`2>&1`). [`command_ok`] then
 //! checks one command against a small allowlist with per-command flag vetoes. Anything
 //! unknown is "not read-only", i.e. the user is asked.
+//!
+//! The script may run under bash or zsh, and what a command gets is not always what was
+//! written: expansions and globs can add arguments. For the commands whose flags are vetoed,
+//! every argument must be what it reads as (see [`fixed`]).
+
+use std::collections::HashMap;
 
 /// One shell word, quotes removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +19,22 @@ pub struct Word {
     pub text: String,
     /// Written with no quoting or escaping (needed to recognise `for`/`do`/`done`).
     pub plain: bool,
+    /// The parameter expansions in it, in order.
+    pub vars: Vec<Expansion>,
+    /// Has an unquoted glob that can match a file named like an option.
+    pub loose_glob: bool,
+}
+
+/// A `$name` / `${name}` the shell replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    /// Byte offset of the `$` in [`Word::text`].
+    pub at: usize,
+    /// `None`: not a plain variable (`$1`, `$@`, or one with a zsh modifier or subscript
+    /// after it, which rewrites the value: `$f:s/a/-x/`).
+    pub name: Option<String>,
+    /// Inside double quotes, so it stays part of one argument.
+    pub quoted: bool,
 }
 
 /// One simple command (or compound-command keyword line) of a script.
@@ -23,10 +45,11 @@ pub struct Seg {
     pub raw: String,
 }
 
-/// `$` is only safe as a plain variable reference (`$x`, `${x}`, `$1`, `$?`); never `$(`.
+/// `$` is only safe as a plain variable reference (`$x`, `${x}`, `$1`, `$?`); never `$(`,
+/// bash's arithmetic `$[`, or zsh's `$=` `$~` `$^` `$+`, which split or rewrite values.
 fn dollar_ok(chars: &[(usize, char)], i: usize) -> bool {
     match chars.get(i + 1).map(|c| c.1) {
-        Some('(') => false,
+        Some('(' | '[' | '=' | '~' | '^' | '+') => false,
         Some('{') => {
             let mut j = i + 2;
             let mut n = 0;
@@ -46,6 +69,25 @@ fn dollar_ok(chars: &[(usize, char)], i: usize) -> bool {
     }
 }
 
+/// What the `$` at `i` (which passed [`dollar_ok`]) expands: `None` for a literal `$`,
+/// otherwise the [`Expansion::name`].
+fn expansion(chars: &[(usize, char)], i: usize) -> Option<Option<String>> {
+    let c = |j: usize| chars.get(j).map(|c| c.1);
+    let braced = c(i + 1) == Some('{');
+    let mut j = i + 1 + usize::from(braced);
+    let first = c(j)?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return (braced || first.is_ascii_digit() || "?@*#!$-".contains(first)).then_some(None);
+    }
+    let mut name = String::new();
+    while let Some(ch) = c(j).filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+        name.push(ch);
+        j += 1;
+    }
+    j += usize::from(braced);
+    Some((!matches!(c(j), Some(':' | '['))).then_some(name))
+}
+
 /// Split `script` into segments, or `None` when it uses anything beyond the supported subset.
 pub fn parse(script: &str) -> Option<Vec<Seg>> {
     let chars: Vec<(usize, char)> = script.char_indices().collect();
@@ -54,6 +96,8 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
     let mut cur = String::new();
     let mut has = false;
     let mut plain = true;
+    let mut vars: Vec<Expansion> = Vec::new();
+    let mut loose_glob = false;
     let mut start = 0usize;
     let mut i = 0;
 
@@ -63,10 +107,13 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
                 words.push(Word {
                     text: std::mem::take(&mut cur),
                     plain,
+                    vars: std::mem::take(&mut vars),
+                    loose_glob,
                 });
             }
             has = false;
             plain = true;
+            loose_glob = false;
         };
     }
     macro_rules! end_seg {
@@ -182,10 +229,26 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
                     match ch {
                         '"' => break,
                         '`' => return None,
-                        '$' if !dollar_ok(&chars, i) => return None,
+                        '$' => {
+                            if !dollar_ok(&chars, i) {
+                                return None;
+                            }
+                            if let Some(name) = expansion(&chars, i) {
+                                vars.push(Expansion {
+                                    at: cur.len(),
+                                    name,
+                                    quoted: true,
+                                });
+                            }
+                            cur.push('$');
+                        }
                         '\\' => {
                             i += 1;
                             let n = chars.get(i)?.1;
+                            // A line continuation joins what is around it.
+                            if n == '\n' {
+                                return None;
+                            }
                             if !matches!(n, '"' | '\\' | '$' | '`') {
                                 cur.push('\\');
                             }
@@ -197,13 +260,25 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
                 }
             }
             '$' => {
-                if !dollar_ok(&chars, i) {
+                // `$'...'` and `$"..."` are quoting of their own (`$'\x2d'` is `-`).
+                let quoting = matches!(chars.get(i + 1).map(|c| c.1), Some('\'' | '"'));
+                if quoting || !dollar_ok(&chars, i) {
                     return None;
+                }
+                if let Some(name) = expansion(&chars, i) {
+                    vars.push(Expansion {
+                        at: cur.len(),
+                        name,
+                        quoted: false,
+                    });
                 }
                 cur.push('$');
                 has = true;
             }
             _ => {
+                let option_name_fixed = cur.starts_with("--") && cur.contains('=');
+                let could_be_option = cur.is_empty() || cur.starts_with('-') && !option_name_fixed;
+                loose_glob |= matches!(c, '*' | '?' | '[') && could_be_option;
                 cur.push(c);
                 has = true;
             }
@@ -211,7 +286,12 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
         i += 1;
     }
     if has {
-        words.push(Word { text: cur, plain });
+        words.push(Word {
+            text: cur,
+            plain,
+            vars,
+            loose_glob,
+        });
     }
     if !words.is_empty() {
         segs.push(Seg {
@@ -229,24 +309,133 @@ fn is_ident(s: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Strip the `for`/`do`/`then`/`if`... scaffolding off a segment. `None`: not valid scaffolding
-/// (a malformed `for`). `Some(&[])`: nothing but scaffolding. Otherwise the command inside.
-pub fn strip_keywords(mut w: &[Word]) -> Option<&[Word]> {
+/// May a loop assign `name`? Not the variables that change how later commands run: the
+/// environment's (upper case), zsh's arrays tied to them, and `_`, which the shell reassigns.
+fn is_loop_var(name: &str) -> bool {
+    const SPECIAL: [&str; 9] = [
+        "_",
+        "argv",
+        "cdpath",
+        "fpath",
+        "histchars",
+        "mailpath",
+        "manpath",
+        "module_path",
+        "path",
+    ];
+    is_ident(name) && !name.chars().any(|c| c.is_ascii_uppercase()) && !SPECIAL.contains(&name)
+}
+
+/// Text some shell contexts run when they evaluate a value (`test -v 'x[$(cmd)]'`).
+fn holds_substitution(w: &Word) -> bool {
+    w.text.contains("$(") || w.text.contains('`')
+}
+
+/// The words after the plain `do` / `then` / `else` / `elif` / `if` openers.
+fn skip_openers(mut w: &[Word]) -> &[Word] {
     while let Some(first) = w.first() {
-        if !first.plain {
+        if !(first.plain && matches!(first.text.as_str(), "do" | "then" | "else" | "elif" | "if")) {
             break;
         }
-        match first.text.as_str() {
-            "do" | "then" | "else" | "elif" | "if" => w = &w[1..],
-            "done" | "fi" => return (w.len() == 1).then_some(&w[..0]),
-            "for" => {
-                let ok = w.len() >= 3 && is_ident(&w[1].text) && w[2].plain && w[2].text == "in";
-                return ok.then_some(&w[..0]);
+        w = &w[1..];
+    }
+    w
+}
+
+/// Strip the `for`/`do`/`then`/`if`... scaffolding off a segment. `None`: not valid scaffolding
+/// (a malformed `for`). `Some(&[])`: nothing but scaffolding. Otherwise the command inside.
+pub fn strip_keywords(w: &[Word]) -> Option<&[Word]> {
+    let w = skip_openers(w);
+    match w.first().filter(|f| f.plain).map(|f| f.text.as_str()) {
+        Some("done" | "fi") => (w.len() == 1).then_some(&w[..0]),
+        Some("for") => {
+            let ok = w.len() >= 3
+                && is_loop_var(&w[1].text)
+                && w[2].plain
+                && w[2].text == "in"
+                && !w[3..].iter().any(holds_substitution);
+            ok.then_some(&w[..0])
+        }
+        _ => Some(w),
+    }
+}
+
+/// What a variable can hold, as far as the script shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Holds {
+    /// Unknown, or something that could pass for an option.
+    Anything,
+    /// A plain operand while it stays one argument (quoted).
+    Operand,
+    /// A plain operand even unquoted: nothing to split or glob.
+    Word,
+}
+
+/// What the script's `for` loops bind.
+#[derive(Debug, Default)]
+pub struct Vars(HashMap<String, Holds>);
+
+impl Vars {
+    /// Over the whole script, so the least safe loop over a name counts.
+    pub fn of(segs: &[Seg]) -> Vars {
+        let mut vars = HashMap::new();
+        for seg in segs {
+            let [kw, name, _in, values @ ..] = skip_openers(&seg.words) else {
+                continue;
+            };
+            if !(kw.plain && kw.text == "for") {
+                continue;
             }
-            _ => break,
+            let holds = values.iter().map(value_holds).min().unwrap_or(Holds::Word);
+            let held = vars.entry(name.text.clone()).or_insert(holds);
+            *held = holds.min(*held);
+        }
+        Vars(vars)
+    }
+
+    fn holds(&self, name: &str) -> Holds {
+        match name {
+            "HOME" | "PWD" => Holds::Word,
+            _ => self.0.get(name).copied().unwrap_or(Holds::Anything),
         }
     }
-    Some(w)
+}
+
+fn value_holds(w: &Word) -> Holds {
+    if !w.vars.is_empty() || w.loose_glob || w.text.is_empty() || w.text.starts_with('-') {
+        Holds::Anything
+    } else if w
+        .text
+        .contains(|c: char| c.is_whitespace() || "*?[".contains(c))
+    {
+        Holds::Operand
+    } else {
+        Holds::Word
+    }
+}
+
+/// Is this argument only ever what it reads as, never an extra or different option? Not a
+/// glob that can match option-like file names, and an expansion only behind a literal start
+/// that settles what the word is, or of loop variables that hold plain operands.
+fn fixed(w: &Word, vars: &Vars) -> bool {
+    if w.loose_glob {
+        return false;
+    }
+    let Some(first) = w.vars.first() else {
+        return true;
+    };
+    let start = &w.text[..first.at];
+    if start.starts_with('-') && !(start.starts_with("--") && start.contains('=')) {
+        return false;
+    }
+    let quoted = w.vars.iter().all(|v| v.quoted);
+    if quoted && !start.is_empty() {
+        return true;
+    }
+    let need = if quoted { Holds::Operand } else { Holds::Word };
+    w.vars
+        .iter()
+        .all(|v| v.name.as_deref().is_some_and(|n| vars.holds(n) >= need))
 }
 
 /// Are all the segments' commands read-only?
@@ -254,9 +443,10 @@ pub fn script_ok(script: &str) -> bool {
     let Some(segs) = parse(script) else {
         return false;
     };
+    let vars = Vars::of(&segs);
     segs.iter().all(|s| match strip_keywords(&s.words) {
         Some([]) => true,
-        Some(cmd) => command_ok(cmd),
+        Some(cmd) => command_ok(cmd, &vars),
         None => false,
     })
 }
@@ -297,7 +487,32 @@ fn sed_script_ok(script: &str) -> bool {
     })
 }
 
-fn awk_ok(args: &[&str]) -> bool {
+/// `arg` is one of the `vetoed` long options or an abbreviation of one (git and GNU tools take
+/// any unambiguous prefix: `--ext-d`), with or without `=value`.
+fn long_veto(arg: &str, vetoed: &[&str]) -> bool {
+    if !arg.starts_with("--") || arg.len() <= 2 {
+        return false;
+    }
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    vetoed
+        .iter()
+        .any(|v| v.starts_with(name) || name.starts_with(v))
+}
+
+/// Is one of `flags` a letter of the short-option cluster `arg` (`-o`, `-o/tmp/x`, `-aC`)? The
+/// letters after one of `valued` are that option's attached value.
+fn short_veto(arg: &str, flags: &str, valued: &str) -> bool {
+    let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.starts_with('-')) else {
+        return false;
+    };
+    cluster
+        .chars()
+        .take_while(|c| flags.contains(*c) || !valued.contains(*c))
+        .any(|c| flags.contains(c))
+}
+
+fn awk_ok(words: &[Word]) -> bool {
+    let args: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let mut i = 0;
     let mut prog = None;
     while i < args.len() {
@@ -314,19 +529,22 @@ fn awk_ok(args: &[&str]) -> bool {
         }
         if a == "--" {
             i += 1;
-            prog = args.get(i);
+            prog = words.get(i);
             break;
         }
         if a.starts_with('-') && a.len() > 1 {
             return false;
         }
-        prog = Some(&args[i]);
+        prog = Some(&words[i]);
         break;
     }
-    let Some(p) = prog else { return false };
+    // The program is code: nothing expanded into it.
+    let Some(p) = prog.filter(|p| p.vars.is_empty()) else {
+        return false;
+    };
     !["system", ">", "|", "getline", "@"]
         .iter()
-        .any(|bad| p.contains(bad))
+        .any(|bad| p.text.contains(bad))
 }
 
 fn find_ok(args: &[&str]) -> bool {
@@ -343,13 +561,20 @@ fn git_ok(args: &[&str]) -> bool {
     }
     let Some(sub) = args.get(i) else { return false };
     let rest = &args[i + 1..];
-    if rest.iter().any(|a| {
-        *a == "-o"
-            || a.starts_with("--output")
-            || *a == "--ext-diff"
-            || a.starts_with("--open-files-in-pager")
-            || *a == "--no-index"
-    }) {
+    // Writes a file, or runs a program.
+    const VETOED: [&str; 6] = [
+        "--output",
+        "--ext-diff",
+        "--textconv",
+        "--show-signature",
+        "--open-files-in-pager",
+        "--no-index",
+    ];
+    // `--text` is an option of its own, not short for `--textconv`.
+    if rest
+        .iter()
+        .any(|a| *a == "-o" || (*a != "--text" && long_veto(a, &VETOED)))
+    {
         return false;
     }
     match *sub {
@@ -377,7 +602,10 @@ fn git_ok(args: &[&str]) -> bool {
     }
 }
 
-fn sed_ok(args: &[&str]) -> bool {
+fn sed_ok(words: &[Word]) -> bool {
+    let args: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    // A script is code: nothing expanded into it.
+    let script_ok = |i: usize| words[i].vars.is_empty() && sed_script_ok(args[i]);
     let (mut quiet, mut script, mut i) = (false, None, 0);
     while i < args.len() {
         match args[i] {
@@ -385,15 +613,15 @@ fn sed_ok(args: &[&str]) -> bool {
             "-E" | "-r" | "-s" | "--regexp-extended" => {}
             "-e" => {
                 i += 1;
-                match args.get(i) {
-                    Some(s) if sed_script_ok(s) => script = Some(()),
-                    _ => return false,
+                if i >= args.len() || !script_ok(i) {
+                    return false;
                 }
+                script = Some(());
             }
             a if a.starts_with('-') && a.len() > 1 => return false,
-            a => {
+            _ => {
                 if script.is_none() {
-                    if !sed_script_ok(a) {
+                    if !script_ok(i) {
                         return false;
                     }
                     script = Some(());
@@ -406,41 +634,60 @@ fn sed_ok(args: &[&str]) -> bool {
     quiet && script.is_some()
 }
 
-/// Is this one command (words, quotes removed) on the read-only allowlist?
-pub fn command_ok(words: &[Word]) -> bool {
+/// May `test` / `[` run with these? `-v` evaluates its operand, running what is in a subscript.
+fn test_ok(args: &[Word]) -> bool {
+    !args.iter().any(|a| a.text == "-v" || holds_substitution(a))
+}
+
+/// Is this one command (words, quotes removed) of a script binding `vars` on the read-only
+/// allowlist?
+pub fn command_ok(words: &[Word], vars: &Vars) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
     if first.text.contains(['$', '=', '/']) {
         return false;
     }
-    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    let rest = &words[1..];
+    let args: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
     if args.iter().any(|a| a.starts_with("--output")) {
         return false;
     }
+    let all_fixed = || rest.iter().all(|w| fixed(w, vars));
     match first.text.as_str() {
-        "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "printf" | "stat" | "which"
-        | "test" => true,
-        "[" => args.last() == Some(&"]"),
-        "tree" => !args.contains(&"-o"),
-        "file" => !args
-            .iter()
-            .any(|a| a.starts_with("-C") || *a == "--compile"),
-        "date" => !args
-            .iter()
-            .any(|a| a.starts_with("-s") || a.starts_with("--set")),
+        "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "stat" | "which" | "grep" => true,
+        // `-v name` assigns a variable, running what is in a subscript.
+        "printf" => rest
+            .first()
+            .is_none_or(|w| fixed(w, vars) && !w.text.starts_with("-v")),
+        "test" => test_ok(rest),
+        "[" => args.last() == Some(&"]") && test_ok(rest),
+        // `-o` writes a file, `-R` writes one into each directory.
+        "tree" => all_fixed() && !args.iter().any(|a| short_veto(a, "oR", "")),
+        "file" => {
+            all_fixed()
+                && !args
+                    .iter()
+                    .any(|a| short_veto(a, "C", "fmeFP") || long_veto(a, &["--compile"]))
+        }
+        "date" => {
+            all_fixed()
+                && !args
+                    .iter()
+                    .any(|a| short_veto(a, "s", "dfIrvz") || long_veto(a, &["--set"]))
+        }
         "env" => args.is_empty(),
-        "rg" => !args.iter().any(|a| {
-            a.starts_with("--pre")
-                || a.starts_with("--hostname-bin")
-                || *a == "-z"
-                || *a == "--search-zip"
-        }),
-        "grep" => true,
-        "find" => find_ok(&args),
-        "sed" => sed_ok(&args),
-        "awk" => awk_ok(&args),
-        "git" => git_ok(&args),
+        "rg" => {
+            all_fixed()
+                && !args.iter().any(|a| {
+                    short_veto(a, "z", "efgtTABCmMdjrE")
+                        || long_veto(a, &["--pre", "--hostname-bin", "--search-zip"])
+                })
+        }
+        "find" => all_fixed() && find_ok(&args),
+        "sed" => all_fixed() && sed_ok(rest),
+        "awk" => all_fixed() && awk_ok(rest),
+        "git" => all_fixed() && git_ok(&args),
         _ => false,
     }
 }
@@ -604,6 +851,124 @@ mod tests {
         ] {
             assert!(!ok(s), "should NOT pass: {s}");
         }
+    }
+
+    fn assert_all(ok_: &[&str], not: &[&str]) {
+        for s in ok_ {
+            assert!(ok(s), "should pass: {s}");
+        }
+        for s in not {
+            assert!(!ok(s), "should NOT pass: {s}");
+        }
+    }
+
+    #[test]
+    fn abbreviated_long_options_are_vetoed_too() {
+        assert_all(
+            &[
+                "git diff --text",
+                "git log --oneline --no-ext-diff --no-textconv",
+                "git log --exit-code",
+                "git rev-parse --show-superproject-working-tree",
+                "date --iso-8601",
+            ],
+            &[
+                "git diff --ext-d",
+                "git diff --ext",
+                "git log -p --textc",
+                "git log --outp=x",
+                "git diff --no-ind a b",
+                "git log --show-sig",
+                "file --comp",
+                "date --se=2020-01-01",
+                "rg --search-z foo",
+            ],
+        );
+    }
+
+    #[test]
+    fn attached_and_clustered_short_options_are_vetoed() {
+        assert_all(
+            &[
+                "tree -a -L 2 -I 'node_modules|target'",
+                "date -Iseconds",
+                "date -r 1700000000",
+                "file -bi a",
+                "rg -g'*.zig' foo src",
+                "rg --glob=*.zig foo src",
+                "rg -tzig foo",
+            ],
+            &[
+                "tree -o/tmp/x",
+                "tree -ao out",
+                "tree -R -H .",
+                "file -bC",
+                "date -us 2020-01-01",
+                "rg -nz foo",
+            ],
+        );
+    }
+
+    #[test]
+    fn expansions_cannot_add_arguments_to_vetoed_commands() {
+        assert_all(
+            &[
+                "for f in a.rs b.rs; do sed -n '1,5p' $f; done",
+                "for f in src/*.rs; do sed -n 1p \"$f\"; done",
+                "for d in a b; do find $d -name '*.rs'; done",
+                "find . -newer \"$HOME/x\"",
+                "find $HOME/x -name '*.rs'",
+                "git show \"HEAD~$n\"",
+                "git log --author=\"$who\"",
+                "awk '{print $1}' \"$HOME/f\"",
+                "rg 'foo$' src",
+                "rg \"foo$|bar\" src",
+                "[ -n \"$x\" ] && echo \"$x\"",
+                "test -f \"$f\"",
+                "printf '%s\\n' \"$x\"",
+                "ls $dir | wc -l",
+                "wc -l *.rs",
+                "git diff -- 'src/*.rs'",
+                "find . -name \\*.rs",
+                "sed -n 1p src/*.rs",
+            ],
+            &[
+                "find . $F",
+                "find . \"$F\"",
+                "git log $range",
+                "tree $x",
+                "find . -name x$y",
+                "for F in '-exec touch marker ;'; do find . $F; done",
+                "for f in -delete; do find . \"$f\"; done",
+                "for f in 'a -delete'; do find . $f; done",
+                "for f in *; do find . \"$f\"; done",
+                "for f in a; do ls; done; for f in -delete; do ls; done; find . \"$f\"",
+                "for f in a; do find . \"$f:s/a/-delete/\"; done",
+                "for f in a; do find . -$f; done",
+                "for f in 'q -delete'; do find . \"a$=f\"; done",
+                "awk \"$A\" f",
+                "for p in 'BEGIN{system(\"id\")}'; do awk \"$p\"; done",
+                "sed -n \"$p\" f",
+                "for p in w; do sed -n -e \"$p\" f; done",
+                "find . $'-delete'",
+                "find . $'\\x2ddelete'",
+                "find . $\"-delete\"",
+                "find . \"-dele\\\nte\"",
+                "find *",
+                "find . -name x -newer *.rs",
+                "tree -*",
+                "git diff ?x",
+                "printf -v 'a[$(id)]' x",
+                "printf \"$x\" y",
+                "test -v 'a[$(id)]'",
+                "[ -v x ]",
+                "for a in 'x[$(id)]'; do echo hi; done",
+                "for a in x; do echo $[a]; done",
+                "for PATH in .; do ls; done",
+                "for path in .; do ls; done",
+                "for _ in a; do find . \"$_\"; done",
+            ],
+        );
     }
 
     #[test]

@@ -137,7 +137,31 @@ pub fn script_of(command: &str) -> Option<String> {
     Some(command.to_string())
 }
 
+/// Is the repository git would use in `cwd` of the kind orochi checks out? The first one found
+/// going up must be named by a `.git` file (a worktree, or the clone root). A `.git`
+/// directory, or a directory that is itself a git dir, is a repository carried or made inside
+/// the workspace, and its config names programs that even read-only git commands run.
+fn own_repo(cwd: &Path) -> bool {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    for dir in cwd.ancestors() {
+        if let Ok(dot_git) = dir.join(".git").symlink_metadata() {
+            return dot_git.is_file();
+        }
+        if dir.join("HEAD").is_file()
+            && (dir.join("objects").is_dir() || dir.join("commondir").is_file())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The verdict for `command`; [`CommandPolicy::evaluate`] also looks at where it runs.
 pub fn evaluate(rules: &BashRules, command: &str) -> Verdict {
+    evaluate_in(rules, command, None)
+}
+
+fn evaluate_in(rules: &BashRules, command: &str, cwd: Option<&Path>) -> Verdict {
     let Some(script) = script_of(command) else {
         // Not even the outer command parses; still honour deny rules on the raw text.
         return match deny_ask(rules, &naive_segments(command)) {
@@ -157,13 +181,16 @@ pub fn evaluate(rules: &BashRules, command: &str) -> Verdict {
         return Verdict::Prompt;
     };
     let mut by_rule = None;
+    let vars = readonly::Vars::of(&segs);
+    let foreign_repo = cwd.is_some_and(|c| !own_repo(c));
     for seg in &segs {
         let cmd: &[Word] = match readonly::strip_keywords(&seg.words) {
             Some([]) => continue,
             Some(c) => c,
             None => return Verdict::Prompt,
         };
-        if readonly::command_ok(cmd) {
+        let foreign_git = foreign_repo && cmd[0].text == "git";
+        if readonly::command_ok(cmd, &vars) && !foreign_git {
             // fine
         } else if let Some(r) = BashRules::find(&rules.allow, &[joined(cmd)]) {
             by_rule = Some(r.clone());
@@ -196,7 +223,8 @@ pub struct CommandPolicy {
 
 impl CommandPolicy {
     pub fn evaluate(&self, command: &str, cwd: &Path) -> Verdict {
-        evaluate(&BashRules::load(&self.user_dir, cwd, self.trusted), command)
+        let rules = BashRules::load(&self.user_dir, cwd, self.trusted);
+        evaluate_in(&rules, command, Some(cwd))
     }
 }
 
@@ -388,6 +416,44 @@ mod tests {
             not.evaluate("make clean", &proj),
             Verdict::Allow(_)
         ));
+    }
+
+    #[test]
+    fn git_in_a_repository_inside_the_workspace_asks() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join(".git"), "gitdir: elsewhere").unwrap();
+        // A nested clone, and a bare repository committed as plain files.
+        std::fs::create_dir_all(ws.join("nested/.git")).unwrap();
+        std::fs::create_dir_all(ws.join("bare/objects")).unwrap();
+        std::fs::create_dir_all(ws.join("bare/sub")).unwrap();
+        std::fs::write(ws.join("bare/HEAD"), "ref: refs/heads/main").unwrap();
+        let policy = CommandPolicy {
+            user_dir: d.path().join("user"),
+            trusted: true,
+        };
+        for own in [&ws, &ws.join("src")] {
+            let v = policy.evaluate("git status", own);
+            assert_eq!(v, Verdict::Allow("read-only".into()), "{own:?}");
+        }
+        for foreign in ["nested", "bare", "bare/sub"] {
+            let cwd = ws.join(foreign);
+            assert_eq!(
+                policy.evaluate("git status", &cwd),
+                Verdict::Prompt,
+                "{foreign}"
+            );
+            assert_eq!(
+                policy.evaluate("pwd; git log -p", &cwd),
+                Verdict::Prompt,
+                "{foreign}"
+            );
+            assert_eq!(
+                policy.evaluate("ls", &cwd),
+                Verdict::Allow("read-only".into())
+            );
+        }
     }
 
     #[test]

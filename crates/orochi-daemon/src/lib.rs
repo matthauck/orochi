@@ -420,7 +420,31 @@ pub(crate) fn protected_paths_for(config: &Config, clone_root: Option<&Path>) ->
     } else {
         out.push(format!("{cfg}/**"));
     }
+    // orochi's ssh key: sessions use it through the agent, and never read it.
+    out.extend(ssh_key_paths(config));
     out
+}
+
+/// `[ssh_agent] key_file` as the keyring opens it (see `keyring::expand`), and where that
+/// really is when it goes through a symlink.
+fn ssh_key_paths(config: &Config) -> Vec<String> {
+    let Some(configured) = config.ssh_agent.as_ref().map(|a| a.key_file.trim()) else {
+        return Vec::new();
+    };
+    if configured.is_empty() {
+        return Vec::new();
+    }
+    let path = orochi_octobot::expand_tilde(configured);
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let real = std::fs::canonicalize(&path).ok();
+    let mut paths = vec![path];
+    paths.extend(real.filter(|r| *r != paths[0]));
+    // A directory is no key, and denying one could take the clone with it.
+    paths
+        .iter()
+        .filter(|p| !p.is_dir())
+        .map(|p| p.display().to_string())
+        .collect()
 }
 
 /// What a session's file tools may read but not write in its repo's clone at `root`: files the
@@ -457,8 +481,13 @@ pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
 /// writable (see [`clone_write_dirs`]) except the files that run code or redirect git: its
 /// `config` (hooksPath, sshCommand, aliases, filters), `hooks/`, `info/attributes` and each
 /// worktree's `config.worktree`, plus the slot metadata only `git worktree` writes (`gitdir`,
-/// `commondir`, `locked`). Unlike claude's file-tool rules, these also bind commands.
+/// `commondir`, `locked`), and the marks of slots holding untrusted code (see
+/// [`orochi_git::UNTRUSTED_MARKER`]). Unlike claude's file-tool rules, these also bind
+/// commands. Creates what the list names and may be missing
+/// ([`create_codex_protected_placeholders`]).
 pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
+    create_codex_protected_placeholders(root);
+    let mark = orochi_git::UNTRUSTED_MARKER;
     clone_edit_protected_paths(root)
         .into_iter()
         .filter(|p| !p.ends_with("/.bare/**"))
@@ -476,9 +505,51 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
                 format!("{r}/.bare/worktrees/*/gitdir"),
                 format!("{r}/.bare/worktrees/*/commondir"),
                 format!("{r}/.bare/worktrees/*/locked"),
+                format!("{r}/.bare/{mark}/**"),
+                // Where earlier versions put a slot's mark.
+                format!("{r}/.bare/worktrees/*/{mark}"),
             ]
         }))
         .collect()
+}
+
+/// On Linux the Codex sandbox lists only paths that exist, so a protected path that is missing
+/// could be created from inside it. Make the ones that run code or decide trust exist, empty,
+/// before a session starts. Each is one git and orochi read as if absent. (Not `locked`: its
+/// presence locks the worktree.) Best effort, and only in a clone (`<root>/.bare`).
+fn create_codex_protected_placeholders(root: &Path) {
+    let bare = root.join(".bare");
+    if !bare.is_dir() {
+        return;
+    }
+    let warn = |path: &Path, error: std::io::Error| {
+        tracing::warn!(path = %path.display(), %error,
+            "could not create a protected path of the Codex sandbox");
+    };
+    for dir in [
+        root.join(".orochi"),
+        bare.join("hooks"),
+        bare.join("info"),
+        bare.join(orochi_git::UNTRUSTED_MARKER),
+    ] {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            warn(&dir, e);
+        }
+    }
+    let slots = std::fs::read_dir(bare.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .map(|p| p.join("config.worktree"));
+    for file in std::iter::once(bare.join("info/attributes")).chain(slots) {
+        match std::fs::File::create_new(&file) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => warn(&file, e),
+        }
+    }
 }
 
 /// What a Codex session's commands may write beyond its cwd: the clone's `.bare/` (objects,
@@ -937,6 +1008,8 @@ mod codex_tests {
             "/r/.bare/worktrees/*/gitdir",
             "/r/.bare/worktrees/*/commondir",
             "/r/.bare/worktrees/*/locked",
+            "/r/.bare/orochi-untrusted/**",
+            "/r/.bare/worktrees/*/orochi-untrusted",
             "/r/.orochi/**",
             "/r/wt/*/.git",
         ] {
@@ -951,6 +1024,40 @@ mod codex_tests {
         );
         // Claude's file-tool rules keep all of `.bare/`.
         assert!(clone_edit_protected_paths(Path::new("/r")).contains(&"/r/.bare/**".to_string()));
+    }
+
+    #[test]
+    fn what_a_linux_sandbox_must_protect_exists_before_launch() {
+        use orochi_harness::codex::protect::{permission_profile_config, ProfileSpec};
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join(".bare/worktrees/00")).unwrap();
+        std::fs::create_dir_all(r.join(".bare/info")).unwrap();
+        std::fs::write(r.join(".bare/info/attributes"), "*.a binary\n").unwrap();
+        let read_only = clone_codex_protected_paths(&r);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &read_only,
+            deny: &[],
+            readable: &[],
+            writable: &clone_write_dirs(&r),
+            network: false,
+            full_access: false,
+            existing_only: true,
+        });
+        let fs = &cfg["permissions"]["orochi"]["filesystem"];
+        for p in [
+            ".orochi",
+            ".bare/hooks",
+            ".bare/info/attributes",
+            ".bare/orochi-untrusted",
+            ".bare/worktrees/00/config.worktree",
+        ] {
+            assert_eq!(fs[r.join(p).display().to_string()], "read", "{p}");
+        }
+        assert!(!r.join(".bare/worktrees/00/locked").exists());
+        // What was there is left as it was.
+        let kept = std::fs::read_to_string(r.join(".bare/info/attributes")).unwrap();
+        assert_eq!(kept, "*.a binary\n");
     }
 
     #[test]
@@ -993,6 +1100,37 @@ mod codex_tests {
         assert!(!p
             .iter()
             .any(|e| root.display().to_string().starts_with(e.as_str())));
+    }
+
+    #[test]
+    fn the_ssh_agent_key_is_denied() {
+        let t = tempfile::tempdir().unwrap();
+        let x = std::fs::canonicalize(t.path()).unwrap();
+        let root = x.join("repos/proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(x.join("real_key"), "").unwrap();
+        std::os::unix::fs::symlink(x.join("real_key"), x.join("orochi_key")).unwrap();
+        let with_key = |key_file: &str, source_dir: PathBuf| Config {
+            source_dir: Some(source_dir),
+            data_dir: Some("/d".into()),
+            ssh_agent: Some(orochi_core::config::SshAgentConfig {
+                key_file: key_file.into(),
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let link = x.join("orochi_key").display().to_string();
+        let real = x.join("real_key").display().to_string();
+        // Both where the config dir is apart from the clone and where it holds it.
+        for dir in [PathBuf::from("/c/orochi"), x.clone()] {
+            let p = protected_paths_for(&with_key(&link, dir), Some(&root));
+            assert!(p.contains(&link) && p.contains(&real), "{p:?}");
+        }
+        let home = std::env::var("HOME").unwrap();
+        let p = protected_paths_for(&with_key("~/.ssh/some_key", "/c".into()), None);
+        assert!(p.contains(&format!("{home}/.ssh/some_key")), "{p:?}");
+        let p = protected_paths_for(&with_key("", "/c".into()), None);
+        assert_eq!(p.len(), 5, "{p:?}");
     }
 
     #[test]

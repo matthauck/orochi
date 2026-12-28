@@ -263,9 +263,13 @@ impl CodexAdapter {
             _ => Map::new(),
         };
         let has_rules = !self.protected(spec).is_empty();
-        let profiled = has_rules && profile.sandbox != "read-only";
-        // A PR under review is someone else's code: its commands get no network.
-        let network = self.cfg.network && !spec.untrusted_workspace;
+        let full_access = profile.sandbox == "danger-full-access";
+        // A PR under review is someone else's code: its commands get no network, which for a
+        // full-access session takes a profile too. A trusted full-access session has it
+        // whatever the config says.
+        let profiled = profile.sandbox != "read-only"
+            && (has_rules || (full_access && spec.untrusted_workspace));
+        let network = (self.cfg.network || full_access) && !spec.untrusted_workspace;
         if profiled {
             config.extend(permission_profile_config(&ProfileSpec {
                 read_only: &spec.edit_protected_paths,
@@ -273,7 +277,7 @@ impl CodexAdapter {
                 readable: &spec.add_dirs,
                 writable: &spec.write_dirs,
                 network,
-                full_access: profile.sandbox == "danger-full-access",
+                full_access,
                 existing_only: self.cfg.existing_paths_only,
             }));
         } else if network && profile.sandbox == "workspace-write" {
@@ -1291,9 +1295,10 @@ mod tests {
             true
         );
         let pr = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &prof);
-        assert!(pr["config"]["permissions"]["orochi"]
-            .get("network")
-            .is_none());
+        assert_eq!(
+            pr["config"]["permissions"]["orochi"]["network"]["enabled"],
+            false
+        );
         let own =
             CodexAdapter::new(CodexConfig::new("codex")).thread_params(&spec_with(|_| {}), &prof);
         assert_eq!(
@@ -1306,6 +1311,33 @@ mod tests {
             json!(["CLAUDE.md"])
         );
         assert!(p["config"].get("project_doc_fallback_filenames").is_none());
+    }
+
+    #[test]
+    fn full_access_has_the_network_only_in_a_trusted_checkout() {
+        let bypass = permission_profile("bypassPermissions").unwrap();
+        for (configured, protected) in [(false, true), (true, true), (false, false)] {
+            let mut cfg = CodexConfig::new("codex");
+            cfg.network = configured;
+            if protected {
+                cfg.protected_paths = vec!["/d/run/**".into()];
+            }
+            let adapter = CodexAdapter::new(cfg);
+            let pr = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &bypass);
+            // Through a profile: `danger-full-access` itself cannot turn the network off.
+            assert!(pr.get("sandbox").is_none(), "{configured} {protected}");
+            assert_eq!(
+                pr["config"]["permissions"]["orochi"]["network"]["enabled"],
+                false
+            );
+            if protected {
+                let own = adapter.thread_params(&spec_with(|_| {}), &bypass);
+                assert_eq!(
+                    own["config"]["permissions"]["orochi"]["network"]["enabled"],
+                    true
+                );
+            }
+        }
     }
 
     #[test]

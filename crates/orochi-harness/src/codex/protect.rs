@@ -122,13 +122,30 @@ fn lexical(p: &Path) -> PathBuf {
     out
 }
 
-/// The real path of `p`: its longest existing ancestor canonicalised, the rest appended.
-fn canonical_prefix(p: &Path) -> Option<PathBuf> {
+/// The real path of `p`: its longest existing ancestor canonicalised, the rest appended. A
+/// symlink whose target does not exist is followed too, since writing through it creates the
+/// target. `None`: it cannot be told (a link loop, something there that cannot be resolved).
+pub(crate) fn canonical_prefix(p: &Path) -> Option<PathBuf> {
+    resolve(p, 0)
+}
+
+fn resolve(p: &Path, links: u32) -> Option<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut tail = Vec::new();
     let mut cur = p;
     loop {
         if let Ok(real) = std::fs::canonicalize(cur) {
             return Some(tail.iter().rev().fold(real, |acc, t| acc.join(t)));
+        }
+        match cur.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() && links < 40 => {
+                let target = std::fs::read_link(cur).ok()?;
+                let mut full = cur.parent()?.join(target);
+                full.extend(tail.iter().rev());
+                return resolve(&full, links + 1);
+            }
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+            _ => return None,
         }
         tail.push(cur.file_name()?.to_owned());
         cur = cur.parent()?;
@@ -201,7 +218,7 @@ pub struct ProfileSpec<'a> {
     pub writable: &'a [PathBuf],
     /// Commands may use the network.
     pub network: bool,
-    /// The profile stands in for `danger-full-access`: everything writable, network on.
+    /// The profile stands in for `danger-full-access`: everything writable.
     pub full_access: bool,
     /// List only paths that exist (Linux): Codex's bubblewrap sandbox masks a missing
     /// read-only path by mounting an empty file at its first missing component, which fails
@@ -213,8 +230,8 @@ pub struct ProfileSpec<'a> {
 
 /// `{default_permissions, permissions}` for [`PROFILE_NAME`]: the `:workspace` profile (writes
 /// inside the cwd and the temp dirs, reads anywhere, no network) or, with
-/// [`ProfileSpec::full_access`], write access everywhere with the network on; either way
-/// with the protected paths carved out. Paths that do not exist are listed too unless
+/// [`ProfileSpec::full_access`], write access everywhere; either way with the protected paths
+/// carved out, and the network on or off as [`ProfileSpec::network`] says. Paths that do not exist are listed too unless
 /// [`ProfileSpec::existing_only`]: the sandbox then stops the agent creating them (a missing
 /// `.orochi/`).
 pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
@@ -251,14 +268,11 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
         }
     }
     let mut profile = Map::new();
-    if spec.full_access {
-        profile.insert("network".into(), json!({"enabled": true}));
-    } else {
+    if !spec.full_access {
         profile.insert("extends".into(), json!(":workspace"));
-        if spec.network {
-            profile.insert("network".into(), json!({"enabled": true}));
-        }
     }
+    // Said either way: a full-access profile extends nothing that would settle it.
+    profile.insert("network".into(), json!({"enabled": spec.network}));
     profile.insert("filesystem".into(), Value::Object(fs));
     let mut cfg = Map::new();
     cfg.insert("default_permissions".into(), json!(PROFILE_NAME));
@@ -376,6 +390,9 @@ mod tests {
         let cwd = root.join("wt/01");
         assert!(m.matches(&cwd, "link/repo.toml"));
         assert!(!m.matches(&cwd, "src/repo.toml"));
+        // A link to a protected file that does not exist yet.
+        std::os::unix::fs::symlink(root.join(".orochi/new"), root.join("wt/01/dangling")).unwrap();
+        assert!(m.matches(&cwd, "dangling"));
     }
 
     #[test]
@@ -495,7 +512,10 @@ mod tests {
             full_access: false,
             existing_only: false,
         });
-        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+        assert_eq!(
+            off["permissions"][PROFILE_NAME]["network"]["enabled"],
+            false
+        );
     }
 
     #[test]
@@ -596,15 +616,22 @@ mod tests {
 
     #[test]
     fn full_access_profile_is_everything_writable() {
-        let cfg = permission_profile_config(&ProfileSpec {
-            read_only: &pats(&["/r/.orochi/**"]),
+        let rd = pats(&["/r/.orochi/**"]);
+        let spec = |network| ProfileSpec {
+            read_only: &rd,
             deny: &[],
             readable: &[],
             writable: &[],
-            network: false,
+            network,
             full_access: true,
             existing_only: false,
-        });
+        };
+        let off = permission_profile_config(&spec(false));
+        assert_eq!(
+            off["permissions"][PROFILE_NAME]["network"]["enabled"],
+            false
+        );
+        let cfg = permission_profile_config(&spec(true));
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert!(prof.get("extends").is_none());
         assert_eq!(prof["filesystem"][":root"], "write");

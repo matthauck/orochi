@@ -1012,3 +1012,50 @@ async fn prepare_slot_for_pr_never_resets_a_branch_with_unpushed_commits() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn an_untrusted_mark_is_out_of_the_slots_git_dir_and_missing_git_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    let bare = slot.parent().unwrap().parent().unwrap().join(".bare");
+    let admin = PathBuf::from(git(slot, &["rev-parse", "--absolute-git-dir"]));
+    let name = slot.file_name().unwrap();
+
+    set_untrusted_checkout(slot, true).await.unwrap();
+    assert!(bare.join(UNTRUSTED_MARKER).join(name).is_file());
+    // Nothing in the slot's own git dir, which a Codex session can write, decides it.
+    assert!(!admin.join(UNTRUSTED_MARKER).exists());
+    assert!(is_untrusted_checkout(slot).await);
+    // Not even moving that dir away, or a repository made inside the slot.
+    let moved = admin.with_file_name("moved");
+    std::fs::rename(&admin, &moved).unwrap();
+    assert!(is_untrusted_checkout(slot).await);
+    std::fs::rename(&moved, &admin).unwrap();
+    let nested = slot.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    assert!(is_untrusted_checkout(&nested).await);
+
+    set_untrusted_checkout(slot, false).await.unwrap();
+    assert!(!is_untrusted_checkout(slot).await);
+    assert!(!is_untrusted_checkout(&nested).await);
+
+    // A mark an earlier version left in the slot's git dir still counts, and is removed.
+    std::fs::write(admin.join(UNTRUSTED_MARKER), "").unwrap();
+    assert!(is_untrusted_checkout(slot).await);
+    set_untrusted_checkout(slot, false).await.unwrap();
+    assert!(!is_untrusted_checkout(slot).await);
+
+    // A checkout git cannot read is untrusted; a directory that is no checkout is not.
+    let broken = tmp.path().join("broken");
+    std::fs::create_dir_all(broken.join("sub")).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /no/such/dir\n").unwrap();
+    assert!(is_untrusted_checkout(&broken).await);
+    assert!(is_untrusted_checkout(&broken.join("sub")).await);
+    let plain = tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert!(!is_untrusted_checkout(&plain).await);
+}
