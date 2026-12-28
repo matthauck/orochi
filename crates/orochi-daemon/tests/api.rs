@@ -8829,6 +8829,63 @@ async fn overage_pauses_the_turn_until_a_typed_message_allows_it() {
     assert!(e.task(&tid).await.get("limit_resume_at").is_none());
 }
 
+/// A message that is refused gives no go-ahead: the next automated turn on extra-usage
+/// credits is still paused.
+#[tokio::test]
+async fn a_refused_message_does_not_allow_spending_overage() {
+    use orochi_core::{LimitWindow, PlanLimits};
+    let now = orochi_core::now();
+    let overage = || {
+        HarnessEvent::RateLimits(PlanLimits {
+            five_hour: Some(LimitWindow {
+                utilization: 1.0,
+                resets_at: now + chrono::Duration::minutes(10),
+                status: "rejected".into(),
+                duration_mins: None,
+            }),
+            seven_day: None,
+            windows: vec![],
+            using_overage: true,
+            updated_at: now,
+        })
+    };
+    // Both turns are held open; the test emits their events by hand.
+    let fake = FakeHarness::scripted(vec![vec![], vec![]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the first turn to run", || async {
+        e.task(&tid).await["agent_state"] == "running" && !e.fake.sent().is_empty()
+    })
+    .await;
+    e.fake.emit(overage());
+    wait_for("the overage pause", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] != "running" && v["limit_resume_at"].is_string()
+    })
+    .await;
+
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "go on", "attachments": ["no-such-upload"]}),
+        )
+        .await;
+    assert!(st >= 400, "{v}");
+    e.state
+        .send_message_automated(&TaskId(tid.clone()), "CI finished".into())
+        .await
+        .unwrap();
+    e.fake.emit(overage());
+    wait_for("the automated turn to be paused too", || async {
+        e.fake.interrupts() == 2
+    })
+    .await;
+}
+
 /// A tagged usage limit (`HarnessEvent::UsageLimit`) schedules the resume from its reset time,
 /// whatever the error's wording.
 #[tokio::test]

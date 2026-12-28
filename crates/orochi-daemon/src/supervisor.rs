@@ -79,9 +79,9 @@ pub(crate) enum Cmd {
         attachments: Vec<orochi_harness::Attachment>,
         /// Written into a running turn ("steer now"): not a new turn.
         steer: bool,
-        /// Transcript seq of the (first) user message this starts a turn with: its checkpoint
-        /// is recorded as the message goes out.
-        seq: Option<u64>,
+        /// Transcript seqs of the user messages this hands to the agent (none for a turn sent
+        /// again). Starting a turn records the first one's checkpoint as it goes out.
+        seqs: Vec<u64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
@@ -728,7 +728,7 @@ impl AppState {
                 text,
                 attachments,
                 steer: false,
-                seq: None,
+                seqs: Vec::new(),
                 reply,
             });
             let r = match sent {
@@ -848,27 +848,35 @@ impl AppState {
         let pasted = orochi_core::normalize_spans(&text, pasted);
         // The user took over: a pending usage-limit auto-resume is not wanted any more.
         self.cancel_limit_resume(task_id).await;
-        self.note_overage_consent(task_id).await;
         let shown = Shown {
             pasted,
+            on_credits: self.using_overage(task_id).await,
             ..Shown::default()
         };
         self.send_message_inner(task_id, text, steer, attachment_ids, shown, false)
             .await
     }
 
-    /// A message typed while the plan reports extra-usage credits in use is the go-ahead to
-    /// spend them (`pause_on_overage`): the task's next turn is not paused.
-    async fn note_overage_consent(&self, task_id: &TaskId) {
+    /// Whether the plan reports extra-usage credits in use. A message typed then is the
+    /// go-ahead to spend them (`pause_on_overage`): the turn that carries it is not paused.
+    async fn using_overage(&self, task_id: &TaskId) -> bool {
         let vendor = self.task_vendor_now(task_id).await;
-        if matches!(self.store.plan_limits_for(vendor).await, Ok(Some(l)) if l.using_overage) {
-            lock(&self.overage_consent).insert(task_id.clone());
-        }
+        matches!(self.store.plan_limits_for(vendor).await, Ok(Some(l)) if l.using_overage)
     }
 
-    /// Take the task's consent to spend extra-usage credits (see `note_overage_consent`).
-    fn take_overage_consent(&self, task_id: &TaskId) -> bool {
-        lock(&self.overage_consent).remove(task_id)
+    /// Record that go-ahead with the message, once it is accepted.
+    fn allow_overage(&self, task_id: &TaskId, seq: u64) {
+        lock(&self.overage_consent).insert((task_id.clone(), seq));
+    }
+
+    /// Take the go-ahead of any of these messages; true if one of them had it.
+    fn take_overage_consent(&self, task_id: &TaskId, seqs: &[u64]) -> bool {
+        let mut consent = lock(&self.overage_consent);
+        let mut any = false;
+        for &seq in seqs {
+            any |= consent.remove(&(task_id.clone(), seq));
+        }
+        any
     }
 
     /// A message was written to the agent while it may be held in a `ci_status` wait: release
@@ -1084,6 +1092,9 @@ impl AppState {
                 },
             )
             .await?;
+        if shown.on_credits {
+            self.allow_overage(task_id, entry.seq);
+        }
         self.publish(Event::TranscriptAppended {
             entry: entry.clone(),
         });
@@ -1206,7 +1217,7 @@ impl AppState {
                     att_files.clone()
                 },
                 steer: steered,
-                seq: (!steered).then_some(entry.seq),
+                seqs: vec![entry.seq],
                 reply,
             });
             let written = match sent {
@@ -1331,6 +1342,9 @@ impl AppState {
                 },
             )
             .await?;
+        if shown.on_credits {
+            self.allow_overage(task_id, entry.seq);
+        }
         lock(&self.pre_held)
             .entry(task_id.clone())
             .or_default()
@@ -1398,6 +1412,8 @@ impl AppState {
     ) -> Vec<RestoredMessage> {
         let mut restored = Vec::with_capacity(items.len());
         for (seq, text) in items {
+            // Never seen by the agent: neither is the go-ahead typed with it.
+            self.take_overage_consent(task_id, &[seq]);
             let mut attachments = Vec::new();
             match self.store.get_transcript_entry(task_id, seq).await {
                 Ok(Some(mut e)) => {
@@ -1487,7 +1503,7 @@ impl AppState {
                     text,
                     attachments,
                     steer: false,
-                    seq: seqs.first().copied(),
+                    seqs,
                     reply,
                 })
                 .is_ok()
@@ -1659,7 +1675,7 @@ impl AppState {
                 text: text.clone(),
                 attachments,
                 steer: true,
-                seq: None,
+                seqs: vec![seq],
                 reply,
             })
             .is_ok();
@@ -2199,7 +2215,8 @@ fn subwork_lost_message(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)
     )
 }
 
-/// How a sent message's transcript entry is shown (display only: the agent gets the text).
+/// How a sent message's transcript entry is shown (the agent gets the text), and what typing it
+/// allows.
 #[derive(Default)]
 struct Shown {
     /// Spans of the text the user pasted (normalized).
@@ -2208,6 +2225,8 @@ struct Shown {
     notice: Option<orochi_core::Notice>,
     /// Set when another task's agent sent it (`message_task`).
     from_task: Option<orochi_core::FromTask>,
+    /// The user typed it while extra-usage credits were in use (see `using_overage`).
+    on_credits: bool,
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
@@ -2406,14 +2425,17 @@ impl Runner {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Send { text, attachments, steer, seq, reply } => {
+                        Cmd::Send { text, attachments, steer, seqs, reply } => {
+                            let consented = self.state.take_overage_consent(self.tid(), &seqs);
                             if !steer {
                                 self.nudged = false;
                                 self.turn_errored = false;
                                 self.limit_seen = false;
-                                self.overage_ok = self.state.take_overage_consent(self.tid());
+                                self.overage_ok = consented;
+                            } else {
+                                self.overage_ok |= consented;
                             }
-                            if let Some(seq) = seq.filter(|_| !steer) {
+                            if let Some(&seq) = seqs.first().filter(|_| !steer) {
                                 self.record_checkpoint(seq).await;
                             }
                             if !steer {
@@ -3644,8 +3666,8 @@ impl Runner {
         self.nudged = false;
         self.turn_errored = false;
         self.limit_seen = false;
-        // Held messages are typed ones: a consent given with one of them carries over.
-        self.overage_ok = self.state.take_overage_consent(self.tid());
+        // A go-ahead typed with one of the held messages carries over.
+        self.overage_ok = self.state.take_overage_consent(self.tid(), &seqs);
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;

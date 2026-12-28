@@ -213,9 +213,10 @@ pub struct AppState {
     /// Per task, the PR head whose settled CI result `ci_status` last gave the agent: a turn
     /// that ends `waiting` after it knew the result is not woken for it ([`crate::ci_status`]).
     pub(crate) ci_reported: Mutex<HashMap<orochi_core::TaskId, String>>,
-    /// Tasks whose user typed a message while the plan reported extra-usage credits in use:
-    /// their next turn may spend them (`pause_on_overage`). Taken when that turn starts.
-    pub(crate) overage_consent: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
+    /// Accepted messages (task, transcript seq) typed while the plan's extra-usage credits
+    /// were already in use: the turn that carries one may spend them (`pause_on_overage`).
+    /// Taken when it goes to the agent, dropped when it is withdrawn.
+    pub(crate) overage_consent: Mutex<std::collections::HashSet<(orochi_core::TaskId, u64)>>,
     /// `true` from [`crate::run`] serving the API until `recover_state` has cleaned up what the
     /// last daemon left (stale turns, permissions, queued messages): a message that arrives in
     /// between waits for it before it spawns a session ([`AppState::wait_recovered`]).
