@@ -1,6 +1,6 @@
-//! What the `orochi` client trusts: who gets a session token and what program `attach` runs. Runs the real binary
-//! against a fake daemon (a loopback listener with canned answers) and a fake `ssh`, with temp
-//! config and data dirs. No network, no real daemon.
+//! What the `orochi` client trusts: who gets a session token, what program `attach` runs and what
+//! reaches the terminal. Runs the real binary against a fake daemon (a loopback listener with
+//! canned answers) and a fake `ssh`, with temp config and data dirs. No network, no real daemon.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -253,4 +253,35 @@ fn attach_runs_this_machines_tmux_not_the_one_the_daemon_names() {
         std::fs::read_to_string(c.path("ran")).unwrap(),
         "attach-session -t orochi-S1\n"
     );
+}
+
+#[test]
+fn daemon_text_cannot_drive_the_terminal() {
+    // ESC, BEL, backspace, CR, newline and a C1 CSI, in JSON's escaped form.
+    const BAD: &str = r"\u001b]0;x\u0007a\b\rb\nc\u009b2J";
+    let port = fake_daemon(|path| match path {
+        "/api/tasks" => (
+            200,
+            format!(r#"[{{"id":"T1","title":"{BAD}","repo_name":"{BAD}","turn":"{BAD}"}}]"#),
+        ),
+        "/api/repos" => (500, format!(r#"{{"error":{{"message":"{BAD}"}}}}"#)),
+        _ => (404, "{}".into()),
+    });
+    let c = Client::new();
+    c.configure("", &c.url_profile(port));
+    let clean = |s: &str| s.chars().all(|ch| ch == '\n' || !ch.is_control());
+
+    let o = c.run(&["--profile", "direct", "task", "list"]);
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(out.contains("]0;x"), "{out:?}");
+    assert!(clean(&out), "{out:?}");
+    // A newline in a title must not start a line of its own.
+    assert_eq!(out.lines().count(), 1, "{out:?}");
+
+    let o = c.run(&["--profile", "direct", "repo", "list"]);
+    let err = text(&o.stderr);
+    assert!(!o.status.success());
+    assert!(err.contains("]0;x"), "{err:?}");
+    assert!(clean(&err), "{err:?}");
 }

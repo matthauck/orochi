@@ -3,6 +3,7 @@
 mod doctor;
 mod install;
 mod open;
+mod output;
 mod service;
 mod session;
 mod stop;
@@ -621,7 +622,7 @@ fn main() -> ExitCode {
     // commands at the chosen profile's daemon.
     if uses_profile(&cli.command) {
         if let Err(e) = apply_profile(&cli) {
-            eprintln!("orochi: {e:#}");
+            eprintln!("orochi: {}", output::block(&format!("{e:#}")));
             return ExitCode::from(1);
         }
     }
@@ -647,7 +648,7 @@ fn main() -> ExitCode {
             ExitCode::from(130)
         }
         Err(e) => {
-            eprintln!("orochi: {e:#}");
+            eprintln!("orochi: {}", output::block(&format!("{e:#}")));
             ExitCode::from(1)
         }
     }
@@ -930,7 +931,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("config reloaded");
             } else {
                 let names: Vec<&str> = restart.iter().filter_map(Value::as_str).collect();
-                println!("config reloaded; restart needed for: {}", names.join(", "));
+                println!(
+                    "config reloaded; restart needed for: {}",
+                    output::line(&names.join(", "))
+                );
             }
             Ok(())
         }
@@ -951,7 +955,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             if print_url {
-                println!("{}", login_url(&ctx).await?);
+                println!("{}", output::line(&login_url(&ctx).await?));
                 return Ok(());
             }
             open_ui(&ctx).await
@@ -1167,7 +1171,7 @@ async fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
     if open::open_url(&url) {
         println!("opened {} in your browser", ctx.url());
     } else {
-        println!("open this URL in a browser: {url}");
+        println!("open this URL in a browser: {}", output::line(&url));
     }
     Ok(())
 }
@@ -1300,9 +1304,9 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
             let v = client.call("POST", "/api/repos", Some(body)).await?;
             println!(
                 "added {} ({}), cloning in the background to {} (see `orochi repo list`)",
-                v["repo"]["name"].as_str().unwrap_or("?"),
-                v["repo"]["id"].as_str().unwrap_or("?"),
-                v["repo"]["root_path"].as_str().unwrap_or("?"),
+                output::field(&v["repo"]["name"], "?"),
+                output::field(&v["repo"]["id"], "?"),
+                output::field(&v["repo"]["root_path"], "?"),
             );
         }
         RepoCommand::Remove {
@@ -1332,8 +1336,8 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
             for b in &list {
                 println!(
                     "{}  ({})",
-                    b["name"].as_str().unwrap_or(""),
-                    b["reason"].as_str().unwrap_or("")
+                    output::field(&b["name"], ""),
+                    output::field(&b["reason"], "")
                 );
             }
             let verb = if dry_run { "would delete" } else { "deleted" };
@@ -1385,10 +1389,10 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
                 };
                 println!(
                     "{}  {:<20} {:<12} {}{status}",
-                    r["id"].as_str().unwrap_or(""),
-                    r["name"].as_str().unwrap_or(""),
-                    r["default_branch"].as_str().unwrap_or(""),
-                    r["remote_url"].as_str().unwrap_or(""),
+                    output::field(&r["id"], ""),
+                    output::field(&r["name"], ""),
+                    output::field(&r["default_branch"], ""),
+                    output::field(&r["remote_url"], ""),
                 );
             }
         }
@@ -1406,10 +1410,8 @@ fn move_label(r: &Value) -> String {
 
 /// One `RepoMove` answer: moved, would move (dry run) or already in place; plus its warnings.
 fn print_move(v: &Value, name: &str) {
-    let (from, to) = (
-        v["from"].as_str().unwrap_or("?"),
-        v["to"].as_str().unwrap_or("?"),
-    );
+    let name = output::line(name);
+    let (from, to) = (output::field(&v["from"], "?"), output::field(&v["to"], "?"));
     if v["moved"].as_bool() == Some(true) {
         println!("moved {name}: {from} -> {to}");
     } else if from != to {
@@ -1418,7 +1420,7 @@ fn print_move(v: &Value, name: &str) {
         println!("{name} is already at {from}");
     }
     for w in v["warnings"].as_array().into_iter().flatten() {
-        eprintln!("  warning: {}", w.as_str().unwrap_or(""));
+        eprintln!("  warning: {}", output::field(w, ""));
     }
 }
 
@@ -1451,7 +1453,7 @@ async fn move_all_repos(client: &DaemonClient, dry_run: bool, force: bool) -> an
         }
     }
     for (name, why) in &skipped {
-        println!("skip {name}: {why}");
+        println!("skip {}: {}", output::line(name), output::line(why));
     }
     if in_place > 0 {
         println!(
@@ -1475,7 +1477,7 @@ async fn move_all_repos(client: &DaemonClient, dry_run: bool, force: bool) -> an
             Err(e) => {
                 let rest: Vec<&str> = plan[i + 1..].iter().map(|(_, n)| n.as_str()).collect();
                 if !rest.is_empty() {
-                    println!("not attempted: {}", rest.join(", "));
+                    println!("not attempted: {}", output::line(&rest.join(", ")));
                 }
                 bail!("moving {name} failed: {e:#}");
             }
@@ -1583,13 +1585,13 @@ fn describe_settings(v: &serde_json::Value) -> String {
         let e = &v["effective"][key];
         format!(
             "{name} {} ({})",
-            e["value"].as_str().unwrap_or("claude default"),
-            e["source"].as_str().unwrap_or("?")
+            output::field(&e["value"], "claude default"),
+            output::field(&e["source"], "?")
         )
     };
     format!(
         "{}  {}, {}, {}",
-        v["id"].as_str().unwrap_or("?"),
+        output::field(&v["id"], "?"),
         part("mode", "permission_mode"),
         part("model", "model"),
         part("effort", "effort")
@@ -1636,10 +1638,10 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             let v = client.call("POST", "/api/tasks", Some(body)).await?;
             println!(
                 "{}  {}  [{}]",
-                v["id"].as_str().unwrap_or("?"),
-                v["title"].as_str().unwrap_or(""),
+                output::field(&v["id"], "?"),
+                output::field(&v["title"], ""),
                 if let Some(s) = v["slot_name"].as_str() {
-                    format!("worktree {s}")
+                    format!("worktree {}", output::line(s))
                 } else {
                     "at clone root; takes a worktree when it edits".to_string()
                 }
@@ -1692,8 +1694,9 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 )
                 .await?;
             println!(
-                "renamed {id}: {}",
-                v["title"].as_str().unwrap_or(title.as_str())
+                "renamed {}: {}",
+                output::line(&id),
+                output::field(&v["title"], &title)
             );
         }
         TaskCommand::Archive {
@@ -1750,7 +1753,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                             e
                         }
                     })?;
-                println!("archived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+                println!(
+                    "archived  {}  {}",
+                    output::line(&id),
+                    output::field(&v["title"], "")
+                );
             }
         }
         TaskCommand::Unarchive { task } => {
@@ -1759,7 +1766,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             let v = client
                 .call("POST", &format!("/api/tasks/{id}/unarchive"), None)
                 .await?;
-            println!("unarchived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+            println!(
+                "unarchived  {}  {}",
+                output::line(&id),
+                output::field(&v["title"], "")
+            );
         }
         TaskCommand::Rm { task, yes } => {
             let id = resolve_task_in(&client, &task, "/api/tasks?archived=all", "known").await?;
@@ -1798,11 +1809,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             for t in v.as_array().into_iter().flatten() {
                 println!(
                     "{}  {:<7} {:<18} {:<12} {}",
-                    t["id"].as_str().unwrap_or(""),
-                    t["turn"].as_str().unwrap_or(""),
-                    t["agent_state"].as_str().unwrap_or("-"),
-                    t["repo_name"].as_str().unwrap_or(""),
-                    t["title"].as_str().unwrap_or(""),
+                    output::field(&t["id"], ""),
+                    output::field(&t["turn"], ""),
+                    output::field(&t["agent_state"], "-"),
+                    output::field(&t["repo_name"], ""),
+                    output::field(&t["title"], ""),
                 );
             }
         }
@@ -1811,10 +1822,10 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
 }
 
 fn branch_line(b: &Value) -> String {
-    let name = b["name"].as_str().unwrap_or("-");
+    let name = output::field(&b["name"], "-");
     let why = b["reason"]
         .as_str()
-        .map(|r| format!(" ({r})"))
+        .map(|r| format!(" ({})", output::line(r)))
         .unwrap_or_default();
     match b["action"].as_str() {
         Some("deleted") => format!("branch {name} deleted{why}"),
@@ -1833,8 +1844,8 @@ fn format_delete_summary(v: &Value) -> String {
     };
     format!(
         "{verb} task {} ({})\n  sessions {}, turns {}, transcript entries {}, comments {}, permissions {}\n  snapshot refs {}\n  {}\n  audit log entries are kept (history)\n",
-        v["task_id"].as_str().unwrap_or("?"),
-        v["title"].as_str().unwrap_or(""),
+        output::field(&v["task_id"], "?"),
+        output::field(&v["title"], ""),
         n("sessions"),
         n("turns"),
         n("transcript_entries"),
@@ -1844,10 +1855,10 @@ fn format_delete_summary(v: &Value) -> String {
         match v["branch"]["action"].as_str() {
             Some("deleted") if v["dry_run"] == true => format!(
                 "will delete branch {}{}",
-                v["branch"]["name"].as_str().unwrap_or("-"),
+                output::field(&v["branch"]["name"], "-"),
                 v["branch"]["reason"]
                     .as_str()
-                    .map(|r| format!(" ({r})"))
+                    .map(|r| format!(" ({})", output::line(r)))
                     .unwrap_or_default()
             ),
             _ => branch_line(&v["branch"]),
@@ -1897,8 +1908,8 @@ fn drain_message(items: &[Value]) -> String {
     for i in items {
         out.push_str(&format!(
             "\n  - {}: {}",
-            i["task_title"].as_str().unwrap_or("?"),
-            i["label"].as_str().unwrap_or("?")
+            output::field(&i["task_title"], "?"),
+            output::field(&i["label"], "?")
         ));
     }
     out
@@ -2489,7 +2500,7 @@ async fn profile_cmd(
                     Ok(c) => (c.url, c.token),
                     Err(e) if json => {
                         println!("{}", json!({ "error": e }));
-                        eprintln!("{e}");
+                        eprintln!("{}", output::block(&e.to_string()));
                         std::process::exit(1);
                     }
                     Err(e) => return Err(e.into()),
