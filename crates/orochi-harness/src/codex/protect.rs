@@ -231,7 +231,7 @@ pub struct ProfileSpec<'a> {
 /// `{default_permissions, permissions}` for [`PROFILE_NAME`]: the `:workspace` profile (writes
 /// inside the cwd and the temp dirs, reads anywhere, no network) or, with
 /// [`ProfileSpec::full_access`], write access everywhere; either way with the protected paths
-/// carved out, and the network on only with [`ProfileSpec::network`]. Paths that do not exist are listed too unless
+/// carved out, and the network on or off as [`ProfileSpec::network`] says. Paths that do not exist are listed too unless
 /// [`ProfileSpec::existing_only`]: the sandbox then stops the agent creating them (a missing
 /// `.orochi/`).
 pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
@@ -271,9 +271,8 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     if !spec.full_access {
         profile.insert("extends".into(), json!(":workspace"));
     }
-    if spec.network {
-        profile.insert("network".into(), json!({"enabled": true}));
-    }
+    // Said either way: a full-access profile extends nothing that would settle it.
+    profile.insert("network".into(), json!({"enabled": spec.network}));
     profile.insert("filesystem".into(), Value::Object(fs));
     let mut cfg = Map::new();
     cfg.insert("default_permissions".into(), json!(PROFILE_NAME));
@@ -513,7 +512,10 @@ mod tests {
             full_access: false,
             existing_only: false,
         });
-        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+        assert_eq!(
+            off["permissions"][PROFILE_NAME]["network"]["enabled"],
+            false
+        );
     }
 
     #[test]
@@ -625,7 +627,10 @@ mod tests {
             existing_only: false,
         };
         let off = permission_profile_config(&spec(false));
-        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+        assert_eq!(
+            off["permissions"][PROFILE_NAME]["network"]["enabled"],
+            false
+        );
         let cfg = permission_profile_config(&spec(true));
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert!(prof.get("extends").is_none());

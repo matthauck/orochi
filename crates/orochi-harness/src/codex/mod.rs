@@ -1295,9 +1295,10 @@ mod tests {
             true
         );
         let pr = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &prof);
-        assert!(pr["config"]["permissions"]["orochi"]
-            .get("network")
-            .is_none());
+        assert_eq!(
+            pr["config"]["permissions"]["orochi"]["network"]["enabled"],
+            false
+        );
         let own =
             CodexAdapter::new(CodexConfig::new("codex")).thread_params(&spec_with(|_| {}), &prof);
         assert_eq!(
@@ -1325,9 +1326,10 @@ mod tests {
             let pr = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &bypass);
             // Through a profile: `danger-full-access` itself cannot turn the network off.
             assert!(pr.get("sandbox").is_none(), "{configured} {protected}");
-            assert!(pr["config"]["permissions"]["orochi"]
-                .get("network")
-                .is_none());
+            assert_eq!(
+                pr["config"]["permissions"]["orochi"]["network"]["enabled"],
+                false
+            );
             if protected {
                 let own = adapter.thread_params(&spec_with(|_| {}), &bypass);
                 assert_eq!(
