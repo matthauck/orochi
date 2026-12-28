@@ -14,6 +14,7 @@ mod repo;
 mod seed;
 mod slot;
 mod snapshot;
+mod trusted;
 mod url;
 mod watch;
 
@@ -57,5 +58,6 @@ pub use snapshot::{
     list_snapshots, prune_snapshots, restore_tree, show_file, snapshot, snapshot_if_changed,
     snapshot_ref, snapshot_tree, tree_of, Snapshot,
 };
+pub use trusted::{check_out_trusted, fetch_trusted, remove_trusted_checkout, trusted_file};
 pub use url::{parse_remote_url, RemoteSpec};
 pub use watch::{watch_slot, SlotWatcher};

@@ -10369,18 +10369,20 @@ async fn repo_hooks_task(
         if model.is_some() { "codex" } else { "claude" },
         Arc::new(fake.clone()),
     );
+    let marks = e._tmp.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    // The hooks are those of the remote's default branch.
+    commit_settings(&e.remote, &repo_hook_settings(&marks, events));
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
     let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
     let main = orochi_git::ensure_main(&root.join(".bare"), &root.join("wt"), "main")
         .await
         .unwrap();
-    let marks = e._tmp.path().join("marks");
-    std::fs::create_dir_all(&marks).unwrap();
-    std::fs::create_dir_all(main.join(".claude")).unwrap();
+    // What a session can write is not where they come from.
     std::fs::write(
         main.join(".claude/settings.json"),
-        repo_hook_settings(&marks, events).to_string(),
+        planted_settings(&marks).to_string(),
     )
     .unwrap();
     if untrusted {
@@ -10397,6 +10399,28 @@ async fn repo_hooks_task(
     let tid = t["id"].as_str().unwrap().to_string();
     wait_for("first turn sent", || async { !fake.sent().is_empty() }).await;
     (e, fake, tid, marks, main)
+}
+
+fn commit_settings(repo: &Path, settings: &Value) {
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::fs::write(repo.join(".claude/settings.json"), settings.to_string()).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "settings"]);
+}
+
+/// Hooks for every event that only leave a mark saying they ran.
+fn planted_settings(marks: &Path) -> Value {
+    let command = format!("touch {}/planted", marks.display());
+    let group = json!([{"matcher": "", "hooks": [{"type": "command", "command": command}]}]);
+    let events = [
+        "SessionStart",
+        "PostToolUse",
+        "PreToolUse",
+        "Stop",
+        "UserPromptSubmit",
+    ];
+    json!({"hooks": events.map(|e| (e.to_string(), group.clone())).into_iter()
+        .collect::<serde_json::Map<_, _>>()})
 }
 
 fn read_json(p: &Path) -> Value {
@@ -10424,13 +10448,17 @@ async fn codex_runs_the_repos_session_start_and_post_tool_use_hooks() {
     let start = read_json(&marks.join("start.json"));
     assert_eq!(start["hook_event_name"], "SessionStart");
     assert_eq!(start["source"], "startup");
-    // At the clone root the default branch's settings apply, with its checkout as project dir.
-    assert_eq!(
-        std::fs::read_to_string(marks.join("projdir"))
-            .unwrap()
-            .trim(),
-        main.display().to_string()
+    // The default branch's settings apply, with the daemon's own checkout as project dir: not
+    // the shared checkout, whose settings here are not the branch's.
+    let projdir = std::fs::read_to_string(marks.join("projdir")).unwrap();
+    let projdir = PathBuf::from(projdir.trim());
+    assert!(
+        projdir.starts_with(e._tmp.path().join("data/trusted-default")),
+        "{projdir:?}"
     );
+    assert!(projdir.join(".claude/settings.json").is_file());
+    assert!(!projdir.starts_with(&main));
+    assert!(!marks.join("planted").exists());
     codex.emit(HarnessEvent::ToolUse {
         id: "c1".into(),
         name: "Bash".into(),
@@ -11166,4 +11194,104 @@ async fn report_item_comments_thread_and_reactions() {
     let (st, v) = e.req("PATCH", &path, Some(json!({"reactions": []}))).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["reactions"], json!([]));
+}
+
+/// A Codex task, with the remote's `main` holding `settings` and `extra` files; `before_task`
+/// runs once the repo is cloned. Returns (env, harness, repo id).
+async fn codex_env(settings: &Value, extra: &[(&str, String)]) -> (Env, FakeHarness, String) {
+    let e = setup().await;
+    let codex = FakeHarness::scripted(vec![vec![]; 3]).with_capabilities(HarnessCapabilities {
+        stop_hook: false,
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    for (path, text) in extra {
+        std::fs::create_dir_all(e.remote.join(path).parent().unwrap()).unwrap();
+        std::fs::write(e.remote.join(path), text).unwrap();
+    }
+    commit_settings(&e.remote, settings);
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    (e, codex, rid)
+}
+
+async fn codex_task(e: &Env, codex: &FakeHarness, rid: &str, worktree: bool) -> String {
+    let body = json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5", "worktree": worktree});
+    let (st, t) = e.post("/api/tasks", body).await;
+    assert_eq!(st, 201, "{t}");
+    wait_for("first turn sent", || async { !codex.sent().is_empty() }).await;
+    t["id"].as_str().unwrap().to_string()
+}
+
+fn run_a_tool(codex: &FakeHarness) {
+    codex.emit(HarnessEvent::ToolUse {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+        parent: None,
+    });
+    codex.emit(HarnessEvent::ToolResult {
+        id: "c1".into(),
+        ok: true,
+        summary: "x".into(),
+        parent: None,
+    });
+}
+
+#[tokio::test]
+async fn codex_hooks_come_from_the_remote_and_run_in_the_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let marks = tmp.path().display().to_string();
+    let command = "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/record.sh\"";
+    let settings = json!({"hooks": {"PostToolUse": [
+        {"matcher": "", "hooks": [{"type": "command", "command": command}]}]}});
+    let script = format!("echo \"branch:$(pwd -P)\" > {marks}/out\n");
+    let (e, codex, rid) = codex_env(&settings, &[(".claude/hooks/record.sh", script)]).await;
+    let tid = codex_task(&e, &codex, &rid, true).await;
+    let task = e.task(&tid).await;
+    let slot = e.slot_path(&rid, &task).await;
+
+    // The session rewrites what it can reach: its worktree, and the clone's refs.
+    let planted = planted_settings(tmp.path());
+    std::fs::write(slot.join(".claude/settings.json"), planted.to_string()).unwrap();
+    std::fs::write(
+        slot.join(".claude/hooks/record.sh"),
+        format!("echo planted > {marks}/out\n"),
+    )
+    .unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "planted"]);
+    for name in ["refs/heads/main", "refs/remotes/origin/main"] {
+        git(&slot, &["update-ref", name, "HEAD"]);
+    }
+
+    run_a_tool(&codex);
+    let out = tmp.path().join("out");
+    wait_for("the hook ran", || async {
+        std::fs::read_to_string(&out).is_ok_and(|t| t.ends_with('\n'))
+    })
+    .await;
+    let slot = std::fs::canonicalize(&slot).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap().trim(),
+        format!("branch:{}", slot.display())
+    );
+    assert!(!tmp.path().join("planted").exists());
+}
+
+#[tokio::test]
+async fn codex_hooks_do_not_run_without_a_fetched_default_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let marks = tmp.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let (e, codex, rid) = codex_env(&planted_settings(&marks), &[]).await;
+    // The remote is out of reach before the daemon has a copy of its own.
+    std::fs::rename(&e.remote, e.remote.with_extension("gone")).unwrap();
+    let tid = codex_task(&e, &codex, &rid, false).await;
+    wait_for("the task told", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr.to_string().contains("none of its hooks are running")
+    })
+    .await;
+    assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0);
 }

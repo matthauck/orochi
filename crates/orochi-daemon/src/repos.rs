@@ -515,6 +515,7 @@ impl AppState {
             )));
         }
         self.store.delete_repo(id).await?;
+        self.drop_trusted_default(id);
         // Its (archived) tasks went with the row (ON DELETE CASCADE).
         for t in &tasks {
             self.delete_task_attachments(&t.id).await;

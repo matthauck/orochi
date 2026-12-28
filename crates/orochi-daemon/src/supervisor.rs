@@ -427,6 +427,10 @@ impl AppState {
                     self.configure_codex_push_defaults(repo).await;
                 }
                 spec.edit_protected_paths = crate::clone_codex_protected_paths(&repo.root_path);
+                // Exists before the sandbox lists what to deny (Linux lists existing paths).
+                if let Err(e) = std::fs::create_dir_all(self.trusted_defaults_dir()) {
+                    tracing::warn!(error = %e, "could not create the trusted checkouts' directory");
+                }
                 spec.write_dirs = crate::clone_write_dirs(&repo.root_path);
                 spec.deny_paths = Some(crate::protected_paths_for(
                     &self.config(),

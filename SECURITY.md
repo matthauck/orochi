@@ -25,6 +25,12 @@ A task's checkout is **untrusted** when it is a review or triage task, or when i
 - **No SSH agent.** Its session, `!` commands and terminal get an empty `SSH_AUTH_SOCK` and `GIT_SSH_COMMAND="ssh -o IdentityAgent=none"`, in place of both orochi's agent and yours. orochi's agent serves it nothing. orochi's own fetches still work. This takes away the agent, not every credential: an agent process runs as you, so key files without a passphrase, HTTPS credential helpers and `gh`'s login are still there, a Claude session can point ssh at another agent socket (it has no OS sandbox), and your rc files can set the variable again in a shell.
 - **Not covered.** The agent can still run the checkout's code (tests, builds) if the classifier allows it, and that code runs as you. Build caches such as the Bazel pool are shared with your other tasks. A task that an untrusted agent starts or messages is judged by its own checkout, not by who asked. Review untrusted PRs accordingly.
 
+## Repo hooks under Codex
+
+Codex runs a shell command inside an OS sandbox, but the daemon runs a repository's Claude hooks for Codex sessions itself, outside it. So the hook settings, and `CLAUDE_PROJECT_DIR`, come from a copy of the **default branch** that the daemon fetches from the remote into its own data directory, which the sandbox denies. Nothing the session can write (its worktree, the clone's `.bare/` and `wt/main`) changes which hooks run, or the files they name through `$CLAUDE_PROJECT_DIR`.
+
+**Not covered:** a hook still runs in the session's worktree, outside the sandbox. A hook that runs the project's code (a formatter, `npm run lint`, `make`, a script named by a relative path, anything found in the worktree) runs what the session put there. Only hooks that stay within the default branch's files and your own tools are out of its reach. Claude sessions have no sandbox and are unchanged: they run the hooks of the checkout they are in.
+
 ## Untrusted repositories
 
 For repositories you don't trust, run orochi under a **separate macOS user or in a VM** with none of your credentials in it. `[shell] enabled = false` in the config turns off `!` shell runs from the web and TUI message box; agents can still run commands under their permission mode.

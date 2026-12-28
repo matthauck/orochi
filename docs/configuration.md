@@ -183,6 +183,10 @@ Rules never touch the forge themselves: they start or wake agent sessions (which
 
 Review and triage tasks, and any task on a pull request from someone else's fork, have an untrusted checkout: no `.orochi/repo.toml` setup or teardown hooks, none of the project's Claude settings, hooks or MCP servers, and no SSH agent (`SSH_AUTH_SOCK` is empty and `GIT_SSH_COMMAND` is `ssh -o IdentityAgent=none` for its session, `!` commands and terminal, so `git fetch` or `push` over ssh needs a key file or fails). There is no setting to turn this off. A fork counts as yours when its owner is your login on the forge, ignoring case; see [SECURITY.md](../SECURITY.md#other-peoples-code) for exactly which pull requests count and what is not covered.
 
+## Repo hooks under Codex
+
+Codex does not run Claude hooks, so the daemon runs the `command` hooks of the repository's `.claude/settings.json` for Codex sessions. It takes them from the default branch as it fetches it itself (a shallow checkout under `<data dir>/trusted-default/`, updated in the background when more than 3 minutes old), not from the session's checkout: a change to the hooks applies once it is merged. `CLAUDE_PROJECT_DIR` is that checkout and the hook runs in the session's worktree, so use `$CLAUDE_PROJECT_DIR/...` for a script that should be the default branch's copy. Files git does not track there (`node_modules`, local settings) are not in it. While the branch has never been fetched no hook runs, and the task says so. See [SECURITY.md](../SECURITY.md#repo-hooks-under-codex).
+
 ## Shell commands (`!`)
 
 A message starting with `!` in the web or TUI message box runs the rest as a shell command in the task's worktree instead of going to the agent (`POST /api/tasks/:id/shell`, see `docs/api.md`). It runs as `$SHELL -c` with your login-shell environment (see [Environment of agent sessions](#environment-of-agent-sessions)), without a terminal and with stdin closed, so prompts (sudo, git credentials) fail instead of hanging. The agent never sees the command or its output unless you use "Send to agent" on it, which puts the command, output and exit status into your message.
