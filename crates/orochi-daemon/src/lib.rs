@@ -420,7 +420,31 @@ pub(crate) fn protected_paths_for(config: &Config, clone_root: Option<&Path>) ->
     } else {
         out.push(format!("{cfg}/**"));
     }
+    // orochi's ssh key: sessions use it through the agent, and never read it.
+    out.extend(ssh_key_paths(config));
     out
+}
+
+/// `[ssh_agent] key_file` as the keyring opens it (see `keyring::expand`), and where that
+/// really is when it goes through a symlink.
+fn ssh_key_paths(config: &Config) -> Vec<String> {
+    let Some(configured) = config.ssh_agent.as_ref().map(|a| a.key_file.trim()) else {
+        return Vec::new();
+    };
+    if configured.is_empty() {
+        return Vec::new();
+    }
+    let path = orochi_octobot::expand_tilde(configured);
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let real = std::fs::canonicalize(&path).ok();
+    let mut paths = vec![path];
+    paths.extend(real.filter(|r| *r != paths[0]));
+    // A directory is no key, and denying one could take the clone with it.
+    paths
+        .iter()
+        .filter(|p| !p.is_dir())
+        .map(|p| p.display().to_string())
+        .collect()
 }
 
 /// What a session's file tools may read but not write in its repo's clone at `root`: files the
@@ -1018,6 +1042,37 @@ mod codex_tests {
         assert!(!p
             .iter()
             .any(|e| root.display().to_string().starts_with(e.as_str())));
+    }
+
+    #[test]
+    fn the_ssh_agent_key_is_denied() {
+        let t = tempfile::tempdir().unwrap();
+        let x = std::fs::canonicalize(t.path()).unwrap();
+        let root = x.join("repos/proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(x.join("real_key"), "").unwrap();
+        std::os::unix::fs::symlink(x.join("real_key"), x.join("orochi_key")).unwrap();
+        let with_key = |key_file: &str, source_dir: PathBuf| Config {
+            source_dir: Some(source_dir),
+            data_dir: Some("/d".into()),
+            ssh_agent: Some(orochi_core::config::SshAgentConfig {
+                key_file: key_file.into(),
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let link = x.join("orochi_key").display().to_string();
+        let real = x.join("real_key").display().to_string();
+        // Both where the config dir is apart from the clone and where it holds it.
+        for dir in [PathBuf::from("/c/orochi"), x.clone()] {
+            let p = protected_paths_for(&with_key(&link, dir), Some(&root));
+            assert!(p.contains(&link) && p.contains(&real), "{p:?}");
+        }
+        let home = std::env::var("HOME").unwrap();
+        let p = protected_paths_for(&with_key("~/.ssh/some_key", "/c".into()), None);
+        assert!(p.contains(&format!("{home}/.ssh/some_key")), "{p:?}");
+        let p = protected_paths_for(&with_key("", "/c".into()), None);
+        assert_eq!(p.len(), 5, "{p:?}");
     }
 
     #[test]

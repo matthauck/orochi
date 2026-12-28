@@ -12,6 +12,7 @@ orochi runs coding agents on your machine. Read this before pointing it at code 
 
 - **Unix socket**: trusted for the same OS user, since the CLI, TUI and Mac app use it. Agent processes are refused on a best-effort basis, so don't treat that as a hard barrier.
 - **TCP listener** (`bind`, `127.0.0.1` by default): every request needs a bearer session token. There is no master token. Sessions live in daemon memory only, end when it restarts, and can be revoked: `orochi session revoke <client>` or `--id <id>` (`orochi session list` shows them).
+- **The `[ssh_agent]` key**: sessions sign through orochi's agent; its `key_file` is among the paths they are denied (Codex's sandbox enforces that for shell commands too, Claude's tool rules only for its file tools).
 - **Scopes**: a `mobile` session cannot open a shell, attach, approve permissions or change settings, and agents it starts run under the auto-mode classifier. Mint sessions for other devices with the narrowest scope that works.
 - **Remote access** goes over SSH tunnels. On restricted SSH keys, keep `permitopen="127.0.0.1:<daemon port>"`, or the key may forward to the daemon's Unix socket and be trusted as you. See [docs/remote.md](docs/remote.md).
 
