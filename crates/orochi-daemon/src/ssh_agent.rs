@@ -85,6 +85,8 @@ struct HostKeys {
 pub enum Refusal {
     /// `[ssh_agent]` is off (removed by a reload).
     Off,
+    /// The task's checkout is untrusted ([`crate::trust`]).
+    Untrusted,
     /// The request names another key.
     WrongKey,
     /// The data is not an ssh login (commit signing, `ssh-keygen -Y`, ...).
@@ -107,6 +109,7 @@ impl Refusal {
     fn kind(&self) -> &'static str {
         match self {
             Refusal::Off => "off",
+            Refusal::Untrusted => "untrusted",
             Refusal::WrongKey => "wrong_key",
             Refusal::NotLogin => "not_login",
             Refusal::Unbound => "unbound",
@@ -123,6 +126,7 @@ impl Refusal {
         let hosts = hosts.join(", ");
         Some(match self {
             Refusal::Off | Refusal::WrongKey => return None,
+            Refusal::Untrusted => "orochi's ssh agent does not serve a task that runs untrusted.".into(),
             Refusal::NotLogin => "orochi's ssh agent only signs ssh logins; it refused to sign something else (commit signing and the like are not allowed).".into(),
             Refusal::Unbound => "orochi's ssh agent refused an ssh login that ssh did not bind to a host. It needs OpenSSH 8.9 or newer as the ssh client.".into(),
             Refusal::Forwarded => "orochi's ssh agent refused a request through a forwarded agent (ssh -A); it only signs logins made from this machine.".into(),
@@ -279,6 +283,11 @@ impl Session for TaskAgent {
         let Some(cfg) = app.ssh_agent_config() else {
             return Ok(vec![]);
         };
+        if let Some(t) = &self.task {
+            if app.untrusted_id(t).await {
+                return Ok(vec![]);
+            }
+        }
         // Listed while locked too: the login then fails with a note saying to unlock it.
         Ok(app
             .keys
@@ -558,6 +567,11 @@ impl AppState {
         req: &SignRequest,
     ) -> Result<Signature, Refusal> {
         let cfg = self.ssh_agent_config().ok_or(Refusal::Off)?;
+        if let Some(t) = task {
+            if self.untrusted_id(t).await {
+                return Err(Refusal::Untrusted);
+            }
+        }
         let public = self.keys.public(&cfg.key_file).ok_or(Refusal::Unusable)?;
         match &req.credential {
             PublicCredential::Key(k) if k == public.key_data() => {}

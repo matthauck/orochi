@@ -1122,6 +1122,7 @@ async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
     // project settings.
     assert!(!marks.join("setup").exists(), "setup hook ran on a PR head");
     assert!(e.fake.specs()[0].untrusted_workspace);
+    assert_no_ssh_agent(&e, &tid).await;
     let slot = e
         .state
         .store
@@ -1590,6 +1591,43 @@ async fn untrusted_notes(e: &Env, tid: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a `!` command prints.
+async fn shell_output(e: &Env, tid: &str, command: &str) -> String {
+    let url = format!("/api/tasks/{tid}/shell");
+    let (st, v) = e.post(&url, json!({"command": command})).await;
+    assert_eq!(st, 202, "{v}");
+    let run = v["entry"]["run_id"].as_str().unwrap().to_string();
+    let mut output = String::new();
+    for _ in 0..200 {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        let entries = tr["entries"].as_array().unwrap();
+        let entry = entries
+            .iter()
+            .find(|x| x["run_id"] == run.as_str())
+            .unwrap();
+        if entry["status"] != "running" {
+            output = entry["output"].as_str().unwrap().to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    output
+}
+
+const AGENT_PROBE: &str = r#"echo "[${SSH_AUTH_SOCK-unset}] [${GIT_SSH_COMMAND-unset}]""#;
+const NO_AGENT: &str = "[] [ssh -o IdentityAgent=none]\n";
+
+/// Every session and `!` command of the task is set to have no SSH agent.
+async fn assert_no_ssh_agent(e: &Env, tid: &str) {
+    let spec = e.fake.specs().pop().unwrap();
+    for (name, value) in orochi_harness::NO_SSH_AGENT_ENV {
+        let set: Vec<_> = spec.env.iter().filter(|(k, _)| k == name).collect();
+        assert_eq!(set.len(), 1, "{name}: {set:?}");
+        assert_eq!(set[0].1, value);
+    }
+    assert_eq!(shell_output(e, tid, AGENT_PROBE).await, NO_AGENT);
+}
+
 async fn assert_runs_untrusted(e: &Env, tid: &str, marks: &Path, why: &str) {
     assert!(!marks.join("setup").exists(), "setup hook ran");
     let specs = e.fake.specs();
@@ -1598,6 +1636,8 @@ async fn assert_runs_untrusted(e: &Env, tid: &str, marks: &Path, why: &str) {
     let notes = untrusted_notes(e, tid).await;
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains(why), "{notes:?}");
+    assert!(notes[0].contains("no SSH agent"), "{notes:?}");
+    assert_no_ssh_agent(e, tid).await;
 }
 
 async fn assert_runs_trusted(e: &Env, tid: &str) {
@@ -1605,6 +1645,7 @@ async fn assert_runs_trusted(e: &Env, tid: &str) {
     assert!(specs.iter().all(|s| !s.untrusted_workspace), "{specs:?}");
     assert!(!orochi_git::is_untrusted_checkout(&task_worktree(e, tid).await).await);
     assert!(untrusted_notes(e, tid).await.is_empty());
+    assert_ne!(shell_output(e, tid, AGENT_PROBE).await, NO_AGENT);
 }
 
 #[tokio::test]
@@ -1735,6 +1776,19 @@ async fn a_task_that_takes_on_a_forks_commits_is_restarted_untrusted() {
     let body = json!({"repo_id": rid, "prompt": "x", "worktree": true});
     let tid = started_task(&e, "/api/tasks", body).await;
     assert!(!e.fake.specs()[0].untrusted_workspace);
+    // A terminal and a `!` command started while the task was trusted.
+    let ws = format!(
+        "{}/api/tasks/{tid}/terminal?token={TOKEN}&cols=80&rows=24",
+        e.base.replace("http://", "ws://")
+    );
+    let _terminal = tokio_tungstenite::connect_async(ws).await.unwrap();
+    wait_for("the terminal", || async {
+        e.state.open_terminal_count() == 1
+    })
+    .await;
+    let url = format!("/api/tasks/{tid}/shell");
+    let (st, run) = e.post(&url, json!({"command": "sleep 60"})).await;
+    assert_eq!(st, 202, "{run}");
     // The agent checks out the fork's commits.
     let wt = task_worktree(&e, &tid).await;
     let url = e.remote.display().to_string();
@@ -1752,10 +1806,21 @@ async fn a_task_that_takes_on_a_forks_commits_is_restarted_untrusted() {
     .await;
     assert_eq!(e.get(&format!("/api/tasks/{tid}")).await.1["pr_number"], 1);
     assert!(orochi_git::is_untrusted_checkout(&wt).await);
+    wait_for("what had an SSH agent is stopped", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        let entries = tr["entries"].as_array().unwrap();
+        let run_id = &run["entry"]["run_id"];
+        let stopped = entries
+            .iter()
+            .any(|x| &x["run_id"] == run_id && x["status"] != "running");
+        stopped && e.state.open_terminal_count() == 0
+    })
+    .await;
     follow_up(&e, &tid).await;
     let specs = e.fake.specs();
     assert_eq!(specs.len(), 2, "a new session");
     assert!(specs[1].untrusted_workspace);
+    assert_no_ssh_agent(&e, &tid).await;
     assert_eq!(untrusted_notes(&e, &tid).await.len(), 1, "told once");
 
     // Switching back to a branch of its own does not make it trusted again.

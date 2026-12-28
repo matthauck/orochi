@@ -303,6 +303,9 @@ impl CodexAdapter {
                 json!(["CLAUDE.md"]),
             );
         }
+        if spec.untrusted_workspace {
+            no_ssh_agent_config(&mut config);
+        }
         for (k, v) in project_trust_config(&spec.cwd, trust) {
             merge_into(&mut config, &k, v);
         }
@@ -593,6 +596,27 @@ pub fn codex_effort(effort: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|k| k.eq_ignore_ascii_case(effort.trim()))
+}
+
+/// The commands of an untrusted checkout get no SSH agent ([`NO_SSH_AGENT_ENV`]). The process
+/// environment says so already; this keeps a login shell or the shell snapshot from loading the
+/// user's setup back over it.
+fn no_ssh_agent_config(config: &mut Map<String, Value>) {
+    config.insert("allow_login_shell".into(), json!(false));
+    merge_into(config, "features", json!({"shell_snapshot": false}));
+    let mut set = config
+        .get("shell_environment_policy")
+        .and_then(|p| p["set"].as_object())
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in NO_SSH_AGENT_ENV {
+        set.insert(k.into(), json!(v));
+    }
+    merge_into(
+        config,
+        "shell_environment_policy",
+        json!({"experimental_use_profile": false, "set": set}),
+    );
 }
 
 fn merge_into(base: &mut Map<String, Value>, key: &str, add: Value) {
@@ -1187,6 +1211,36 @@ mod tests {
         let c = cfg.thread_config(&spec);
         assert_eq!(c["x"], json!(spec.session_id.as_str()));
         assert_eq!(c["mcp_servers"], json!({"a": 1}));
+    }
+
+    #[test]
+    fn an_untrusted_workspace_keeps_its_commands_from_any_ssh_agent() {
+        let mut cfg = CodexConfig::new("codex");
+        cfg.thread_config.insert(
+            "shell_environment_policy".into(),
+            json!({"inherit": "all", "set": {"KEEP": "1"}}),
+        );
+        let adapter = CodexAdapter::new(cfg);
+        let prof = permission_profile("auto").unwrap();
+        let p = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &prof);
+        let c = &p["config"];
+        assert_eq!(c["allow_login_shell"], false);
+        assert_eq!(c["features"]["shell_snapshot"], false);
+        assert_eq!(
+            c["shell_environment_policy"],
+            json!({
+                "inherit": "all",
+                "experimental_use_profile": false,
+                "set": {
+                    "KEEP": "1",
+                    "SSH_AUTH_SOCK": "",
+                    "GIT_SSH_COMMAND": "ssh -o IdentityAgent=none",
+                },
+            })
+        );
+        let own = adapter.thread_params(&spec_with(|_| {}), &prof);
+        assert!(own["config"].get("allow_login_shell").is_none());
+        assert!(own["config"].get("features").is_none());
     }
 
     #[test]

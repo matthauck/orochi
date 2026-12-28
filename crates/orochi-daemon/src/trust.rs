@@ -204,6 +204,25 @@ impl AppState {
         None
     }
 
+    /// [`Self::untrusted`] for a task known only by id. One that no longer exists holds no
+    /// checkout.
+    pub(crate) async fn untrusted_id(&self, task_id: &TaskId) -> bool {
+        match self.store.get_task(task_id).await {
+            Ok(t) => self.untrusted(&t).await.is_some(),
+            Err(orochi_store::StoreError::NotFound(_)) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Take from an untrusted task what was handed out while it was trusted: its agent socket,
+    /// and the terminal and `!` commands started with an SSH agent. (Its session is restarted by
+    /// [`Self::enforce_trust`].)
+    async fn revoke_ssh_agent(&self, task_id: &TaskId) {
+        self.close_ssh_agent(task_id);
+        self.kill_trusted_shells(task_id);
+        self.close_trusted_terminal(task_id).await;
+    }
+
     /// How to prepare a worktree of `task` on a branch of its own.
     pub(crate) async fn checkout_for(&self, task: &Task) -> orochi_git::Checkout {
         match self.untrusted(task).await {
@@ -235,6 +254,7 @@ impl AppState {
         session: Option<&SessionId>,
     ) -> Option<Untrusted> {
         let why = self.untrusted(task).await?;
+        self.revoke_ssh_agent(&task.id).await;
         if let Ok(Some(slot)) = self.store.slot_for_task(&task.id).await {
             if orochi_git::is_worktree_root(&slot.path).await {
                 if let Err(e) = orochi_git::set_untrusted_checkout(&slot.path, true).await {
@@ -252,7 +272,7 @@ impl AppState {
         {
             let text = format!(
                 "This task runs untrusted: {}. Setup and teardown hooks and the project's Claude \
-                 settings, hooks and MCP servers are skipped.",
+                 settings, hooks and MCP servers are skipped, and it gets no SSH agent.",
                 why.reason()
             );
             self.system_note(&task.id, session, SystemLevel::Warning, text)

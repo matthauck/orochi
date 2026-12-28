@@ -447,8 +447,13 @@ impl AppState {
         ];
         let base = spec.base_env.clone();
         spec.env.extend(
-            self.task_env(&task.id, repo.as_ref(), base.as_deref().map(|v| &v[..]))
-                .await,
+            self.task_env(
+                &task.id,
+                repo.as_ref(),
+                base.as_deref().map(|v| &v[..]),
+                untrusted,
+            )
+            .await,
         );
         // Its own cgroup scope on Linux ([`crate::cgroups`]); a tmux session's outlives us.
         let kind = if session.harness == orochi_harness::tmux::HARNESS_NAME {
@@ -3950,6 +3955,7 @@ impl AppState {
         task: &TaskId,
         repo: Option<&orochi_core::Repo>,
         base: Option<&[(String, String)]>,
+        untrusted: bool,
     ) -> Vec<(String, String)> {
         // Marks every environment orochi sets up for a task (the terminal's too, which gets no
         // `OROCHI_SESSION_ID`), so rc files can leave orochi's choices (`SSH_AUTH_SOCK`) alone.
@@ -3960,8 +3966,14 @@ impl AppState {
         if let Some(host) = repo.and_then(|r| gh_host(&self.config(), r)) {
             env.push(("GH_HOST".into(), host));
         }
-        // `[ssh_agent]`: the task's own agent socket replaces the user's agent.
-        if let Some(sock) = self.ssh_agent_socket(task).await {
+        // Someone else's code gets no ssh agent: not orochi's, and not the user's from the
+        // starting environment. Else `[ssh_agent]`: the task's own socket replaces the user's.
+        if untrusted {
+            self.close_ssh_agent(task);
+            env.extend(
+                orochi_harness::NO_SSH_AGENT_ENV.map(|(k, v)| (k.to_string(), v.to_string())),
+            );
+        } else if let Some(sock) = self.ssh_agent_socket(task).await {
             env.push(("SSH_AUTH_SOCK".into(), sock.display().to_string()));
         }
         // The Artifact tools for headless sessions (and a `claude -p` run from a `!` command),

@@ -43,6 +43,8 @@ pub(crate) struct ShellHandle {
     pgid: Arc<AtomicI32>,
     /// Closed when the run is finished and stored.
     done: watch::Receiver<()>,
+    /// It was started without an SSH agent.
+    untrusted: bool,
 }
 
 /// Send `sig` to the process group `pgid` (best effort).
@@ -107,6 +109,8 @@ struct Live {
     /// Decoded output not sent yet, and the output offset it starts at.
     pending: String,
     pending_offset: u64,
+    /// It runs without an SSH agent.
+    untrusted: bool,
 }
 
 impl AppState {
@@ -165,6 +169,7 @@ impl AppState {
         }
         let task = self.task_not_done(task_id).await?;
         let cwd = self.shell_cwd(&task).await?;
+        let untrusted = self.untrusted(&task).await.is_some();
         let cfg = self.config().shell.clone();
         let run = ShellRun {
             run_id: ShellRunId::new(),
@@ -193,6 +198,7 @@ impl AppState {
                 stop: stop_tx,
                 pgid: pgid.clone(),
                 done: done_rx,
+                untrusted,
             },
         );
         tracing::info!(task = %task_id, run = %run.run_id, cwd = %cwd.display(), "shell command started");
@@ -203,6 +209,7 @@ impl AppState {
             run,
             pending: String::new(),
             pending_offset: 0,
+            untrusted,
         };
         let this = self.clone();
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
@@ -234,6 +241,7 @@ impl AppState {
                 &live.task_id,
                 repo.as_ref(),
                 base.as_deref().map(|v| &v[..]),
+                live.untrusted,
             )
             .await;
         let prefix = self.scope_prefix(crate::cgroups::ScopeKind::Shell, live.run.run_id.as_str());
@@ -415,6 +423,15 @@ impl AppState {
     pub(crate) fn kill_task_shells(&self, task_id: &TaskId) {
         for h in lock(&self.shell_runs).values() {
             if &h.task_id == task_id {
+                let _ = h.stop.send(true);
+            }
+        }
+    }
+
+    /// Stop the task's `!` commands that were started with an SSH agent.
+    pub(crate) fn kill_trusted_shells(&self, task_id: &TaskId) {
+        for h in lock(&self.shell_runs).values() {
+            if &h.task_id == task_id && !h.untrusted {
                 let _ = h.stop.send(true);
             }
         }
