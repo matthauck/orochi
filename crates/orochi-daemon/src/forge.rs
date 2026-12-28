@@ -1931,16 +1931,19 @@ impl AppState {
         kind: orochi_core::TaskKind,
         prompt: PrTaskPrompt,
     ) -> ApiResult<orochi_core::event::TaskView> {
-        self.open_pr_task_with_mode(key, kind, prompt, None).await
+        self.open_pr_task_with_mode(key, kind, prompt, None, &|_| Ok(()))
+            .await
     }
 
     /// [`Self::open_pr_task`] with a permission mode stored on the task (`None`: the config's).
+    /// `check` may refuse the first message, whether it was given or is the configured default.
     pub async fn open_pr_task_with_mode(
         self: &Arc<Self>,
         key: &PrKey,
         kind: orochi_core::TaskKind,
         prompt: PrTaskPrompt,
         permission_mode: Option<String>,
+        check: &(dyn Fn(&str) -> ApiResult<()> + Send + Sync),
     ) -> ApiResult<orochi_core::event::TaskView> {
         let row = self.store.get_pr_row(key).await?;
         let view = self.pr_view(row.pr.clone()).await?;
@@ -1996,6 +1999,7 @@ impl AppState {
                 crate::rules::agent_prompt(&cmd, url)
             }
         };
+        check(&first)?;
         // A review of a PR one of our work tasks wrote gets what the user asked for and decided
         // there (`review_context`): local text, nothing from the forge. A slash command's
         // arguments are left alone, so a review skill still gets just the PR.

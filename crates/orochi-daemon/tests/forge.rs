@@ -135,15 +135,20 @@ async fn setup() -> Env {
 }
 
 async fn setup_with(fake_harness: FakeHarness) -> Env {
+    setup_config(fake_harness, |_| {}).await
+}
+
+async fn setup_config(fake_harness: FakeHarness, f: impl FnOnce(&mut Config)) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let (remote, pr_sha) = make_remote_with_pr(tmp.path());
-    let config = Config {
+    let mut config = Config {
         repos_root: tmp.path().join("src"),
         data_dir: Some(tmp.path().join("data")),
         pool_size: 2,
         branch_prefix: "tester".into(),
         ..Config::default()
     };
+    f(&mut config);
     let store = Store::open_in_memory().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1098,6 +1103,34 @@ async fn a_merged_pr_stays_linked_to_its_done_task() {
     assert_eq!(row["task_ids"], json!([tid]), "{all}");
     let (_, open) = e.get("/api/prs").await;
     assert!(open.as_array().unwrap().iter().all(|p| p["number"] != 1));
+}
+
+/// The mobile prompt rules apply to the configured default command too, not only to a prompt
+/// sent with the request.
+#[tokio::test]
+async fn mobile_pr_task_checks_the_default_command() {
+    let e = setup_config(FakeHarness::new(), |c| {
+        c.pr_commands.review = "!make review".into();
+    })
+    .await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "carol", Utc::now());
+    d.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(d);
+    e.poll().await;
+    e.add_repo().await;
+    let token = orochi_daemon::auth::random_token();
+    let scope = serde_json::from_value(json!("mobile")).unwrap();
+    e.state.client_sessions.mint(&token, "ios", scope);
+    let r = e
+        .http
+        .post(format!("{}/api/prs/github/origin/proj/1/task", e.base))
+        .bearer_auth(&token)
+        .json(&json!({"kind": "review"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(e.get("/api/tasks").await.1, json!([]));
 }
 
 #[tokio::test]
