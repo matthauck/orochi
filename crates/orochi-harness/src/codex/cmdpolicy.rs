@@ -157,13 +157,14 @@ pub fn evaluate(rules: &BashRules, command: &str) -> Verdict {
         return Verdict::Prompt;
     };
     let mut by_rule = None;
+    let vars = readonly::Vars::of(&segs);
     for seg in &segs {
         let cmd: &[Word] = match readonly::strip_keywords(&seg.words) {
             Some([]) => continue,
             Some(c) => c,
             None => return Verdict::Prompt,
         };
-        if readonly::command_ok(cmd) {
+        if readonly::command_ok(cmd, &vars) {
             // fine
         } else if let Some(r) = BashRules::find(&rules.allow, &[joined(cmd)]) {
             by_rule = Some(r.clone());
