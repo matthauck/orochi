@@ -514,17 +514,41 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
 }
 
 /// On Linux the Codex sandbox lists only paths that exist, so a protected path that is missing
-/// could be created from inside it. Make the ones that matter exist, empty, before a session
-/// starts. Best effort, and only in a clone (`<root>/.bare`).
+/// could be created from inside it. Make the ones that run code or decide trust exist, empty,
+/// before a session starts. Each is one git and orochi read as if absent. (Not `locked`: its
+/// presence locks the worktree.) Best effort, and only in a clone (`<root>/.bare`).
 fn create_codex_protected_placeholders(root: &Path) {
     let bare = root.join(".bare");
     if !bare.is_dir() {
         return;
     }
-    let made = std::fs::create_dir_all(bare.join(orochi_git::UNTRUSTED_MARKER));
-    if let Err(error) = made {
-        tracing::warn!(clone = %root.display(), %error,
+    let warn = |path: &Path, error: std::io::Error| {
+        tracing::warn!(path = %path.display(), %error,
             "could not create a protected path of the Codex sandbox");
+    };
+    for dir in [
+        root.join(".orochi"),
+        bare.join("hooks"),
+        bare.join("info"),
+        bare.join(orochi_git::UNTRUSTED_MARKER),
+    ] {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            warn(&dir, e);
+        }
+    }
+    let slots = std::fs::read_dir(bare.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .map(|p| p.join("config.worktree"));
+    for file in std::iter::once(bare.join("info/attributes")).chain(slots) {
+        match std::fs::File::create_new(&file) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => warn(&file, e),
+        }
     }
 }
 
@@ -1000,6 +1024,40 @@ mod codex_tests {
         );
         // Claude's file-tool rules keep all of `.bare/`.
         assert!(clone_edit_protected_paths(Path::new("/r")).contains(&"/r/.bare/**".to_string()));
+    }
+
+    #[test]
+    fn what_a_linux_sandbox_must_protect_exists_before_launch() {
+        use orochi_harness::codex::protect::{permission_profile_config, ProfileSpec};
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join(".bare/worktrees/00")).unwrap();
+        std::fs::create_dir_all(r.join(".bare/info")).unwrap();
+        std::fs::write(r.join(".bare/info/attributes"), "*.a binary\n").unwrap();
+        let read_only = clone_codex_protected_paths(&r);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &read_only,
+            deny: &[],
+            readable: &[],
+            writable: &clone_write_dirs(&r),
+            network: false,
+            full_access: false,
+            existing_only: true,
+        });
+        let fs = &cfg["permissions"]["orochi"]["filesystem"];
+        for p in [
+            ".orochi",
+            ".bare/hooks",
+            ".bare/info/attributes",
+            ".bare/orochi-untrusted",
+            ".bare/worktrees/00/config.worktree",
+        ] {
+            assert_eq!(fs[r.join(p).display().to_string()], "read", "{p}");
+        }
+        assert!(!r.join(".bare/worktrees/00/locked").exists());
+        // What was there is left as it was.
+        let kept = std::fs::read_to_string(r.join(".bare/info/attributes")).unwrap();
+        assert_eq!(kept, "*.a binary\n");
     }
 
     #[test]
