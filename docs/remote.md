@@ -63,14 +63,25 @@ on the same port are an error until one sets `local_port`.
 
 Tunnels are shared: one background `orochi profile tunnel <name>` (hidden) per profile (pid and log under
 `<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
-runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -o
-ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
+runs `ssh -N -o ExitOnForwardFailure=yes -o ControlPath=none -o ServerAliveInterval=15 -o
+ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
 restarts it with backoff when it drops. It keeps running until `orochi profile disconnect`. `connect`
 replaces a supervisor whose tunnel is not answering (so a retry starts now, with the current
 `profiles.toml` and environment), and when ssh exits during `connect` it stops the tunnel and
 fails at once with what ssh said (login refused, unknown host, unreachable, host key, port taken). `BatchMode` means ssh never prompts:
 keys come from your ssh agent (or an unencrypted key) and `~/.ssh/config` applies as usual
-(`ProxyJump`, `ControlMaster`, ...). `OROCHI_SSH` overrides the `ssh` binary (tests).
+(`ProxyJump`, ...). The exception is connection sharing: the tunnel is always a connection of its
+own (`ControlPath=none`), so a `ControlMaster` you logged in by hand does not carry it.
+`OROCHI_SSH` overrides the `ssh` binary (tests).
+
+**Who gets the token.** Any program on your machine can listen on a free port and answer like a
+daemon, so an answer is not enough. A token is minted and handed out only while the profile's own
+supervisor is running and its `ssh` is what listens on `127.0.0.1:<local_port>` (read with
+`lsof`, or `/proc` on Linux); otherwise `connect` starts the tunnel, which fails if the port is
+taken. `profile list` reports `up` by the same rule. This is checked when a client connects. If
+`ssh` drops later, the port is free until the supervisor gets it back, and a client that is
+already connected (an open TUI or app window) keeps sending its session token to that port;
+`orochi session revoke` ends a session you no longer trust.
 
 The token is a client session, minted with
 `ssh [ssh_args] <ssh> '<remote_orochi> session new --client <name> --scope full'` on every connect.

@@ -2406,7 +2406,7 @@ async fn profile_cmd(
                         "kind": p.kind(),
                         "url": profile_url(&ctx, p),
                         "default": p.name == profiles.default,
-                        "tunnel": tunnel::tunnel_state(p),
+                        "tunnel": tunnel::tunnel_state(&data_dir, p),
                     });
                     if let Target::Ssh { dest, .. } = &p.target {
                         v["ssh"] = json!(dest);
