@@ -5,6 +5,8 @@
 //! against the remote unchanged. One detached supervisor (`orochi profile tunnel <name>`) per
 //! profile owns the `ssh -N -L` process and restarts it with backoff; its pid and log live in
 //! `<data_dir>/profiles/<name>/`. No session token is ever cached: every connect mints one.
+//! A token goes to the local port only while that supervisor's `ssh` is what listens there (see
+//! `owns_port`): a port that merely answers may belong to any program on this machine.
 
 use anyhow::{bail, Context};
 use orochi_core::profiles::{Profile, Profiles, Target, TEMPLATE};
@@ -113,7 +115,9 @@ pub fn ssh_bin() -> String {
         .unwrap_or_else(|| "ssh".into())
 }
 
-/// Arguments of the long-running forward. `BatchMode` so a detached ssh never waits on a prompt.
+/// Arguments of the long-running forward. `BatchMode` so a detached ssh never waits on a prompt;
+/// `ControlPath=none` so this ssh holds the local port itself (a shared `ControlMaster`
+/// connection would hold it instead), where `owns_port` can see it.
 pub fn forward_args(
     dest: &str,
     remote_port: u16,
@@ -124,6 +128,8 @@ pub fn forward_args(
         "-N",
         "-o",
         "ExitOnForwardFailure=yes",
+        "-o",
+        "ControlPath=none",
         "-o",
         "ServerAliveInterval=15",
         "-o",
@@ -213,6 +219,76 @@ pub fn running_pid(dir: &Path) -> Option<u32> {
         .parse()
         .ok()?;
     pid_alive(pid).then_some(pid)
+}
+
+/// This profile's own tunnel holds `127.0.0.1:<port>`: the supervisor of this state dir is
+/// running and a process of its group (itself and its ssh) listens there. Connections to that
+/// address then reach that listener, and no other program can bind it meanwhile.
+fn owns_port(dir: &Path, port: u16) -> bool {
+    running_pid(dir).is_some_and(|group| group_listens(group, port))
+}
+
+/// Some process of process group `group` listens on `127.0.0.1:<port>`.
+#[cfg(target_os = "linux")]
+fn group_listens(group: u32, port: u16) -> bool {
+    let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else {
+        return false;
+    };
+    let sockets = listening_sockets(&table, port);
+    if sockets.is_empty() {
+        return false;
+    }
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    procs
+        .flatten()
+        .filter(|p| {
+            let pid = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok());
+            // SAFETY: getpgid only reads the process table.
+            pid.is_some_and(|pid| u32::try_from(unsafe { libc::getpgid(pid) }) == Ok(group))
+        })
+        .filter_map(|p| std::fs::read_dir(p.path().join("fd")).ok())
+        .flat_map(|fds| fds.flatten())
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .any(|link| {
+            link.to_str()
+                .is_some_and(|l| sockets.iter().any(|s| s == l))
+        })
+}
+
+/// The `socket:[inode]` names (as `/proc/<pid>/fd` links read) of the sockets listening on
+/// `127.0.0.1:<port>`, from the text of `/proc/net/tcp`.
+#[cfg(any(target_os = "linux", test))]
+fn listening_sockets(table: &str, port: u16) -> Vec<String> {
+    // The kernel prints the address as the host-order value of its network-order bytes.
+    let local = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
+    table
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let listening = f.get(1) == Some(&local.as_str()) && f.get(3) == Some(&"0A");
+            listening.then(|| f.get(9).map(|inode| format!("socket:[{inode}]")))?
+        })
+        .collect()
+}
+
+/// Some process of process group `group` listens on `127.0.0.1:<port>`.
+#[cfg(not(target_os = "linux"))]
+fn group_listens(group: u32, port: u16) -> bool {
+    // macOS ships lsof in /usr/sbin, which is not on every caller's PATH.
+    let lsof = if cfg!(target_os = "macos") {
+        "/usr/sbin/lsof"
+    } else {
+        "lsof"
+    };
+    Command::new(lsof)
+        .args(["-nP", "-w", "-a", "-t", "-g", &group.to_string()])
+        .args([&format!("-iTCP@127.0.0.1:{port}"), "-sTCP:LISTEN"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| !o.stdout.is_empty())
 }
 
 /// Start `orochi profile tunnel <name>` detached (own process group, so `down` stops it and its ssh).
@@ -409,7 +485,7 @@ pub fn explain_ssh(stderr: &str, dest: &str) -> Option<ConnectError> {
     {
         (
             "The tunnel's local port is taken".into(),
-            "Another program listens on this profile's local_port; pick a free one in profiles.toml.".into(),
+            format!("Another program listens on this profile's local_port; pick a free one in profiles.toml. If `ssh {dest}` shares connections (ControlMaster), a tunnel an older orochi opened may still be on it: `ssh -O exit {dest}` closes it."),
         )
     } else {
         return None;
@@ -496,7 +572,10 @@ pub fn connect(
                 steps: 4,
                 text,
             };
-            if !healthy(&url) {
+            // Another program may hold the port and answer like a daemon: only a listener that
+            // is this profile's own tunnel may be sent the token.
+            let ready = || healthy(&url) && owns_port(&dir, *local_port);
+            if !ready() {
                 progress(step(1, format!("Starting the SSH tunnel to {dest}")));
                 // A supervisor that is up but not serving is backing off after failures, or runs
                 // an old profiles.toml: replace it so this attempt starts now, with this config.
@@ -508,7 +587,7 @@ pub fn connect(
                 progress(step(2, format!("Signing in to {dest}")));
                 let started = Instant::now();
                 let mut signed_in = false;
-                while !healthy(&url) {
+                while !ready() {
                     let new = log_since(&log, from);
                     if new.contains("ssh exited") {
                         let err = explain_ssh(&new, dest).unwrap_or_else(|| ConnectError {
@@ -521,7 +600,7 @@ pub fn connect(
                         down(data_dir, &p.name);
                         return Err(err.with_log(log));
                     }
-                    if !signed_in && port_open(&url) {
+                    if !signed_in && port_open(&url) && owns_port(&dir, *local_port) {
                         signed_in = true;
                         progress(step(3, format!("Waiting for the orochi daemon on {dest}")));
                     }
@@ -553,6 +632,15 @@ pub fn connect(
             let _ = std::fs::remove_file(dir.join("token"));
             progress(step(4, format!("Getting a session token from {dest}")));
             let token = fetch_token(dest, remote_orochi.as_deref(), client, ssh_args)?;
+            // Signing in takes a while, and the port is free for others once ssh drops.
+            if !owns_port(&dir, *local_port) {
+                return Err(ConnectError {
+                    title: format!("The SSH tunnel to {dest} dropped while signing in"),
+                    hint: "Try again.".into(),
+                    detail: last_lines(&std::fs::read_to_string(&log).unwrap_or_default(), 4),
+                    log: Some(log),
+                });
+            }
             Ok(Connected { url, token })
         }
     }
@@ -633,15 +721,14 @@ pub fn down(data_dir: &Path, name: &str) -> bool {
     true
 }
 
-/// `tunnel` field of `profile list --json`: no tunnel needed, or whether it answers.
-pub fn tunnel_state(p: &Profile) -> Option<&'static str> {
+/// `tunnel` field of `profile list --json`: no tunnel needed, or whether this profile's own
+/// tunnel holds its port and the daemon answers through it.
+pub fn tunnel_state(data_dir: &Path, p: &Profile) -> Option<&'static str> {
     match &p.target {
         Target::Ssh { local_port, .. } => {
-            Some(if healthy(&format!("http://127.0.0.1:{local_port}")) {
-                "up"
-            } else {
-                "down"
-            })
+            let up = healthy(&format!("http://127.0.0.1:{local_port}"))
+                && owns_port(&state_dir(data_dir, &p.name), *local_port);
+            Some(if up { "up" } else { "down" })
         }
         _ => None,
     }
@@ -656,7 +743,7 @@ mod tests {
         let extra = vec!["-J".to_string(), "bastion".to_string()];
         assert_eq!(
             forward_args("me@dev", 7878, 17842, &extra).join(" "),
-            "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
+            "-N -o ExitOnForwardFailure=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
         );
         assert_eq!(
             token_args("dev", None, "cli@laptop", &[]),
@@ -709,6 +796,34 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         drop(l);
         assert!(!healthy(&format!("http://127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn port_ownership_is_by_process_group() {
+        let d = tempfile::tempdir().unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        // SAFETY: getpgrp only reads this process's group id.
+        let group = u32::try_from(unsafe { libc::getpgrp() }).unwrap();
+        assert!(group_listens(group, port));
+        assert!(!group_listens(1, port));
+        // No supervisor recorded in the state dir: nobody owns it.
+        assert!(!owns_port(d.path(), port));
+        drop(l);
+        assert!(!group_listens(group, port));
+    }
+
+    #[test]
+    fn proc_net_tcp_listeners() {
+        let addr = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
+        let table = format!(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+             0: {addr}:45B1 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1\n\
+             1: {addr}:45B1 {addr}:D2F0 01 00000000:00000000 00:00000000 00000000  1000        0 222 1\n\
+             2: 00000000:45B1 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 333 1\n"
+        );
+        assert_eq!(listening_sockets(&table, 0x45B1), ["socket:[111]"]);
+        assert!(listening_sockets(&table, 1).is_empty());
     }
 
     #[test]

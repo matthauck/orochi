@@ -64,14 +64,16 @@ unlocked, without a Face ID prompt. The simulator has no Secure Enclave and uses
 Settings → Device key shows the public key (to recognise it) and one button, Copy authorized_keys
 line. Paste that line into `~/.ssh/authorized_keys` on every host you use; do not add the bare
 public key, which would give the phone a normal shell. The line only lets the key mint its mobile
-session and reach the daemon port, with no shell and no other forwards, and must keep
+session and reach the daemon port, with no shell and no other TCP forwards, and must keep
 `permitopen=` (without it the key could reach the daemon's Unix socket, which trusts its peers as the host's own user; the daemon refuses `sshd` peers as a second line of defence, but do not rely on it):
 
 ```
-restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA... orochi-ios
+restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA... orochi-ios
 ```
 
-Adjust the port and the path to `orochi` for the host.
+Adjust the port and the path to `orochi` for the host. If you pasted a line without
+`permitlisten=` (copied from an older app), replace it. See
+[Remote forwarding](remote.md#restricted-keys) for what these options do and do not cover.
 
 ### What the mobile scope allows
 

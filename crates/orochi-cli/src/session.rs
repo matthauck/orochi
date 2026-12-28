@@ -1,5 +1,6 @@
 //! `orochi session new|list|revoke`: client sessions on the daemon (`/api/client-sessions`).
 
+use crate::output;
 use anyhow::{bail, Context};
 use orochi_daemon::client::DaemonClient;
 use serde_json::{json, Value};
@@ -65,9 +66,9 @@ pub async fn new(
         .context("the daemon returned no token")?;
     println!(
         "session {} for {name} ({scope})",
-        v.get("id").and_then(Value::as_str).unwrap_or("?")
+        output::field(&v["id"], "?")
     );
-    println!("{token}");
+    println!("{}", output::line(token));
     Ok(())
 }
 
@@ -77,7 +78,7 @@ pub fn format_list(v: &Value) -> String {
     if rows.is_empty() {
         return "no client sessions".to_string();
     }
-    let f = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
+    let f = |r: &Value, k: &str| output::field(&r[k], "-");
     let mut out = format!(
         "{:<28} {:<20} {:<7} {:<20} {}\n",
         "ID", "CLIENT", "SCOPE", "CREATED", "LAST SEEN"

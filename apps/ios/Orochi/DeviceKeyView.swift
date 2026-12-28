@@ -32,7 +32,7 @@ struct DeviceKeyView: View {
                     }
                 }
                 Section {
-                    Text("Paste this line into ~/.ssh/authorized_keys on each host. It only lets this phone sign in to orochi as a mobile client (no shell, no approvals, agents run in auto mode) and forward to the daemon port (7878). Keep permitopen= in the line: without it the key could reach the daemon's Unix socket. It expects orochi at ~/.local/bin/orochi.")
+                    Text("Paste this line into ~/.ssh/authorized_keys on each host. It only lets this phone sign in to orochi as a mobile client (no shell, no approvals, agents run in auto mode) and forward to the daemon port (7878). Keep permitopen= in the line: without it the key could reach the daemon's Unix socket. permitlisten= keeps it from opening ports on the host (OpenSSH 7.8 or later); replace a line copied from an older version. It expects orochi at ~/.local/bin/orochi.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if let error {

@@ -42,6 +42,7 @@ ssh = "devbox"                  # ssh destination: a Host from ~/.ssh/config, or
 [[profile]]
 name = "other-port"
 url = "http://127.0.0.1:7979"   # a daemon reachable directly (no tunnel)
+# allow_plain_http = true       # only for http:// to another host over a VPN (see below)
 # token_file = "~/orochi-2-session"   # a session token from `orochi session new` on that daemon's host
 ```
 
@@ -49,6 +50,12 @@ Rules: names are `[a-z0-9_-]+` and unique; `local` is reserved; a profile has ex
 `ssh` or `url`. The default `local_port` is `17800 + (fnv1a32(name) % 200)`, so a profile keeps
 the same web origin (and the web client's stored settings) across runs; two profiles that land
 on the same port are an error until one sets `local_port`.
+
+**`url` profiles.** The session token goes with every request, so a `url` must be `https://`, or
+`http://` to this machine (`localhost`, `127.0.0.0/8`, `[::1]`). If the network to another host is
+already encrypted (a VPN), set `allow_plain_http = true` on that profile; without it,
+`profiles.toml` is rejected. A URL with a user name or password in it is always rejected.
+`OROCHI_DAEMON_URL`, which you set yourself, is not checked.
 
 ## Command line
 
@@ -63,14 +70,25 @@ on the same port are an error until one sets `local_port`.
 
 Tunnels are shared: one background `orochi profile tunnel <name>` (hidden) per profile (pid and log under
 `<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
-runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -o
-ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
+runs `ssh -N -o ExitOnForwardFailure=yes -o ControlPath=none -o ServerAliveInterval=15 -o
+ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
 restarts it with backoff when it drops. It keeps running until `orochi profile disconnect`. `connect`
 replaces a supervisor whose tunnel is not answering (so a retry starts now, with the current
 `profiles.toml` and environment), and when ssh exits during `connect` it stops the tunnel and
 fails at once with what ssh said (login refused, unknown host, unreachable, host key, port taken). `BatchMode` means ssh never prompts:
 keys come from your ssh agent (or an unencrypted key) and `~/.ssh/config` applies as usual
-(`ProxyJump`, `ControlMaster`, ...). `OROCHI_SSH` overrides the `ssh` binary (tests).
+(`ProxyJump`, ...). The exception is connection sharing: the tunnel is always a connection of its
+own (`ControlPath=none`), so a `ControlMaster` you logged in by hand does not carry it.
+`OROCHI_SSH` overrides the `ssh` binary (tests).
+
+**Who gets the token.** Any program on your machine can listen on a free port and answer like a
+daemon, so an answer is not enough. A token is minted and handed out only while the profile's own
+supervisor is running and its `ssh` is what listens on `127.0.0.1:<local_port>` (read with
+`lsof`, or `/proc` on Linux); otherwise `connect` starts the tunnel, which fails if the port is
+taken. `profile list` reports `up` by the same rule. This is checked when a client connects. If
+`ssh` drops later, the port is free until the supervisor gets it back, and a client that is
+already connected (an open TUI or app window) keeps sending its session token to that port;
+`orochi session revoke` ends a session you no longer trust.
 
 The token is a client session, minted with
 `ssh [ssh_args] <ssh> '<remote_orochi> session new --client <name> --scope full'` on every connect.
@@ -108,12 +126,6 @@ Mac and iOS apps inject `window.__OROCHI_TOKEN__`. `orochi open` gives a plain b
 afterwards. A pasted `?token=` still works and is stripped the same way. A reload of a plain-browser
 tab loses the token; run `orochi open` again (or paste a token into the page that asks).
 
-**Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
-`permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
-(`ssh -L`/`-W` to a socket path), and a socket peer is trusted as the host's own user. The daemon
-refuses a socket peer that is `sshd` / `sshd-session` as a second line of defence, but do not rely
-on it: use `restrict,port-forwarding,permitopen="127.0.0.1:7878",command="..."`.
-
 ```sh
 orochi session new --client ios --scope mobile   # token = last line of stdout; --json for the object
 orochi session list [--json]                     # id, client, scope, created, last seen
@@ -126,6 +138,32 @@ cannot open a shell, attach, approve permissions (it can answer an agent's quest
 the auto-mode classifier. Up to 8 sessions are kept per client name (a ninth drops the oldest).
 Revoking closes that session's open connections at once. A daemon without client sessions answers
 404; update it.
+
+### Restricted keys
+
+A key that only needs to reach orochi can be limited in `authorized_keys`:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="..." <public key>
+```
+
+**Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
+`permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
+(`ssh -L`/`-W` to a socket path), and a socket peer is trusted as the host's own user. The daemon
+refuses a socket peer that is `sshd` / `sshd-session` as a second line of defence, but do not rely
+on it.
+
+`port-forwarding` also allows remote forwards (`ssh -R`), which `permitopen=` does not limit;
+`permitlisten="localhost:1"` does (OpenSSH 7.8 or later). There is no `permitlisten="none"` in
+`authorized_keys`: sshd rejects a line that has it. Port 1 on localhost is one only root can
+listen on. No key option limits remote forwards that listen on a **Unix socket**, so the key can
+still create one where your user can write. To refuse those too, set this in the host's
+`sshd_config` (orochi forwards TCP ports only):
+
+```
+Match User <user>
+    AllowStreamLocalForwarding no
+```
 
 ## Interfaces between the pieces
 

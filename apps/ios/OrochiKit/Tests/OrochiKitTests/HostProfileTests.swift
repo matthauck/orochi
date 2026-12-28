@@ -39,6 +39,14 @@ final class HostProfileTests: XCTestCase {
 
     func testRestrictedLine() {
         XCTAssertEqual(restrictedAuthorizedKeysLine(publicKey: "ecdsa-sha2-nistp256 AAAA x"),
-                       #"restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA x"#)
+                       #"restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA x"#)
+    }
+
+    /// `port-forwarding` re-enables remote forwards too, so the line must limit both directions.
+    /// (`permitlisten="none"` is not an option: sshd rejects a line that has it.)
+    func testRestrictedLineLimitsBothForwardDirections() {
+        let options = restrictedAuthorizedKeysLine(publicKey: "k", daemonPort: 9000).split(separator: ",").map(String.init)
+        XCTAssertTrue(options.contains(#"permitopen="127.0.0.1:9000""#))
+        XCTAssertTrue(options.contains(#"permitlisten="localhost:1""#))
     }
 }
