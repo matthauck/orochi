@@ -61,6 +61,9 @@ impl AppState {
         self.set_config(new);
         self.user_env.set_enabled(login_shell);
         self.set_notifier(hub);
+        if !self.config().allow_bypass_permissions {
+            self.stop_bypass_sessions().await;
+        }
         self.retire_removed_forges(&old).await;
         if old.ssh_agent != self.config().ssh_agent {
             self.start_ssh_agent().await;

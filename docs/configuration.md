@@ -40,7 +40,7 @@ review = "medium"
 
 Each task can override all three at creation (`orochi task new --mode/--model/--effort`, the web dialog) and change them later (`orochi task set`, header chips in the web client, `space m` / `space M` / `space E`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
 
-`auto` lets Claude's classifier approve or block actions itself; orochi's approval inbox is mostly bypassed (see `crates/orochi-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orochi's, so it is refused (config load and API) unless `allow_bypass_permissions = true`.
+`auto` lets Claude's classifier approve or block actions itself; orochi's approval inbox is mostly bypassed (see `crates/orochi-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orochi's, so it is refused (config load and API) unless `allow_bypass_permissions = true`. Turning it off and reloading stops the sessions running in that mode.
 
 ## Archiving done tasks
 

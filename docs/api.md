@@ -476,7 +476,7 @@ Resolution order, first set wins: `task`, `kind` (config `permission_modes.<kind
 
 Also `auto_resume`: `true` / `false` overrides `auto_resume_on_limit` for the task, `null` goes back to the config default. It is not a claude flag: the session is left alone and it can be changed at any time, even mid-turn. Turning it off cancels a pending `limit_resume_at`. The task carries the override as `auto_resume` (omitted when unset) and the effective value as `auto_resume_on_limit` (always present).
 
-`bypassPermissions` turns off every permission check, including orochi's approval flow, so it is refused unless the config sets `allow_bypass_permissions = true`.
+`bypassPermissions` turns off every permission check, including orochi's approval flow, so it is refused unless the config sets `allow_bypass_permissions = true`. A config reload that turns the setting off stops every session running in that mode, mid-turn too (a system note says why); its task takes messages again once it has another mode.
 
 `auto` mode caveat: Claude's own classifier approves or blocks each action. In observation (claude 2.1.312) actions it allows never reach orochi's `mcp__orochi__approve` tool and blocked ones come back to the agent as a denial, so orochi approvals are mostly not raised in `auto` (details in `crates/orochi-harness/PROTOCOL.md`).
 

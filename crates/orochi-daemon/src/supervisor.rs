@@ -127,6 +127,8 @@ pub struct SessionHandle {
     /// The harness runs none of the repo's own Claude hooks (`HarnessCapabilities::stop_hook`
     /// is false), so the daemon does ([`crate::repo_hooks`]).
     repo_hooks: bool,
+    /// Launched in `bypassPermissions`: stopped if a config reload no longer allows it.
+    bypass: bool,
     /// Launched as for an untrusted checkout ([`crate::trust`]). One launched trusted whose
     /// task turns untrusted is restarted before it gets anything more.
     pub(crate) untrusted: bool,
@@ -390,6 +392,7 @@ impl AppState {
         }
         spec.untrusted_workspace = untrusted;
         let (mode, model, effort) = self.session_settings(task)?;
+        let bypass = mode == orochi_core::settings::BYPASS_MODE;
         spec.permission_mode = mode;
         // The session's backend was fixed by the task's first session. If the effective model
         // now belongs to another vendor (the config's default changed), use the backend's own
@@ -508,6 +511,7 @@ impl AppState {
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
             closed: AtomicBool::new(false),
+            bypass,
             untrusted,
             repo_hooks: self
                 .harness_for(&session.harness)
@@ -1849,6 +1853,31 @@ impl AppState {
         {
             tracing::warn!(session = %handle.session_id, "session shutdown timed out");
         }
+    }
+
+    /// Stop every session running in `bypassPermissions`, mid-turn or not: the config no
+    /// longer allows it. Starting one again is refused until its task has another mode.
+    pub(crate) async fn stop_bypass_sessions(&self) {
+        // A spawn that read the old config holds this lock until its session is registered.
+        drop(self.spawn_lock.lock().await);
+        let handles: Vec<_> = lock(&self.sessions)
+            .values()
+            .filter(|h| h.bypass)
+            .cloned()
+            .collect();
+        futures::future::join_all(handles.iter().map(|h| async move {
+            self.system_note(
+                &h.task_id,
+                Some(&h.session_id),
+                SystemLevel::Warning,
+                "The config no longer allows bypassPermissions, so this session was stopped. \
+                 Choose another permission mode to go on."
+                    .to_string(),
+            )
+            .await;
+            self.shutdown_session(h, ExitMode::Done).await;
+        }))
+        .await;
     }
 
     /// Reap sessions idle longer than `idle` (process goes away; state stays resumable).

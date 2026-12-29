@@ -6671,6 +6671,50 @@ async fn text_and_thinking_after_a_turn_end_resume_running() {
 }
 
 #[tokio::test]
+async fn disallowing_bypass_permissions_stops_the_sessions_in_that_mode() {
+    let e = setup_with(FakeHarness::scripted(vec![working_turn()]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let path = e._tmp.path().join("cfg/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let base = format!(
+        "repos_root = {:?}\ndata_dir = {:?}\npool_size = 2\nbranch_prefix = \"tester\"\n",
+        e._tmp.path().join("src"),
+        e._tmp.path().join("data")
+    );
+    std::fs::write(&path, format!("{base}allow_bypass_permissions = true\n")).unwrap();
+    e.state.set_config(Config::load(&path).unwrap());
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "go", "permission_mode": "bypassPermissions"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    // "running" shows before the session exists: wait for the prompt to reach it.
+    wait_for("the turn", || async { !e.fake.sent().is_empty() }).await;
+    assert_eq!(e.fake.specs()[0].permission_mode, "bypassPermissions");
+
+    std::fs::write(&path, &base).unwrap();
+    let (st, r) = e.post("/api/config/reload", json!({})).await;
+    assert_eq!(st, 200, "{r}");
+    wait_for("stopped", || async {
+        e.task(&tid).await["agent_state"] == "stopped"
+    })
+    .await;
+    // It does not come back in that mode.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("bypassPermissions"), "{v}");
+}
+
+#[tokio::test]
 async fn output_after_a_turn_with_background_work_still_resumes_running() {
     use orochi_core::{SubWorkEvent as W, SubWorkKind};
     let fake = FakeHarness::scripted(vec![vec![
