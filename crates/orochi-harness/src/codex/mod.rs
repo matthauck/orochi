@@ -152,7 +152,7 @@ impl CodexConfig {
             network: false,
             claude_config_dir: None,
             extra_args: Vec::new(),
-            shutdown_timeout: Duration::from_secs(5),
+            shutdown_timeout: crate::EXIT_WAIT,
             request_timeout: Duration::from_secs(60),
             existing_paths_only: cfg!(target_os = "linux"),
         }
@@ -998,7 +998,7 @@ impl CodexSession {
             {
                 tracing::warn!("codex did not exit after stdin close; killing process group");
                 self.signal_group("TERM").await;
-                if tokio::time::timeout(Duration::from_secs(2), &mut h)
+                if tokio::time::timeout(crate::TERM_WAIT, &mut h)
                     .await
                     .is_err()
                 {
