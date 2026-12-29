@@ -5,8 +5,13 @@
 //! `ask` matches. This mirrors that for Codex: the daemon-side `Bash(...)` rules of the user's
 //! Claude settings plus a conservative built-in read-only allowlist ([`super::readonly`]).
 //! Precedence is deny, then ask, then allow, as in Claude.
+//!
+//! As Claude Code's, a read-only command runs without a prompt only on paths in the places the
+//! session works in ([`super::readpaths`]). An `allow` rule exempts a command from that.
 
+use super::protect::canonical_prefix;
 use super::readonly::{self, Word};
+use super::readpaths::{self, ReadScope};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -140,12 +145,13 @@ pub fn script_of(command: &str) -> Option<String> {
 /// Is the repository git would use in `cwd` of the kind orochi checks out? The first one found
 /// going up must be named by a `.git` file (a worktree, or the clone root). A `.git`
 /// directory, or a directory that is itself a git dir, is a repository carried or made inside
-/// the workspace, and its config names programs that even read-only git commands run.
-fn own_repo(cwd: &Path) -> bool {
+/// the workspace, and its config names programs that even read-only git commands run. A `.git`
+/// file must also name a git dir inside `scope`, since git reads what it points at.
+fn own_repo(cwd: &Path, scope: &ReadScope) -> bool {
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     for dir in cwd.ancestors() {
         if let Ok(dot_git) = dir.join(".git").symlink_metadata() {
-            return dot_git.is_file();
+            return dot_git.is_file() && git_dir_inside(dir, scope);
         }
         if dir.join("HEAD").is_file()
             && (dir.join("objects").is_dir() || dir.join("commondir").is_file())
@@ -156,12 +162,27 @@ fn own_repo(cwd: &Path) -> bool {
     true
 }
 
-/// The verdict for `command`; [`CommandPolicy::evaluate`] also looks at where it runs.
-pub fn evaluate(rules: &BashRules, command: &str) -> Verdict {
-    evaluate_in(rules, command, None)
+/// Do the git dir `dir/.git` names, and its common dir, lie inside `scope`?
+fn git_dir_inside(dir: &Path, scope: &ReadScope) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(".git")) else {
+        return false;
+    };
+    let Some(target) = text.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    let inside = |p: &Path| canonical_prefix(p).is_some_and(|r| scope.contains(&r));
+    let git_dir = dir.join(target.trim());
+    if !inside(&git_dir) {
+        return false;
+    }
+    match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => inside(&git_dir.join(common.trim())),
+        Err(_) => true,
+    }
 }
 
-fn evaluate_in(rules: &BashRules, command: &str, cwd: Option<&Path>) -> Verdict {
+/// The verdict for `command` run in `cwd`, where reads are free inside `scope`.
+fn evaluate_in(rules: &BashRules, command: &str, cwd: &Path, scope: &ReadScope) -> Verdict {
     let Some(script) = script_of(command) else {
         // Not even the outer command parses; still honour deny rules on the raw text.
         return match deny_ask(rules, &naive_segments(command)) {
@@ -182,20 +203,29 @@ fn evaluate_in(rules: &BashRules, command: &str, cwd: Option<&Path>) -> Verdict 
     };
     let mut by_rule = None;
     let vars = readonly::Vars::of(&segs);
-    let foreign_repo = cwd.is_some_and(|c| !own_repo(c));
-    for seg in &segs {
+    let mut walk = scope.walk(cwd);
+    for (i, seg) in segs.iter().enumerate() {
+        walk.enter(&seg.words);
         let cmd: &[Word] = match readonly::strip_keywords(&seg.words) {
             Some([]) => continue,
             Some(c) => c,
             None => return Verdict::Prompt,
         };
-        let foreign_git = foreign_repo && cmd[0].text == "git";
-        if readonly::command_ok(cmd, &vars) && !foreign_git {
-            // fine
-        } else if let Some(r) = BashRules::find(&rules.allow, &[joined(cmd)]) {
-            by_rule = Some(r.clone());
+        let free = if readpaths::is_cd(cmd) {
+            walk.cd(cmd, seg.sep, segs.get(i + 1).map(|s| s.sep))
         } else {
+            let foreign_git = cmd[0].text == "git" && walk.any_cwd(|c| !own_repo(c, scope));
+            readonly::command_ok(cmd, &vars) && !foreign_git && walk.command_inside(cmd)
+        };
+        if free {
+            continue;
+        }
+        let Some(r) = BashRules::find(&rules.allow, &[joined(cmd)]) else {
             return Verdict::Prompt;
+        };
+        by_rule = Some(r.clone());
+        if readpaths::moves_shell(cmd) {
+            walk.lose();
         }
     }
     match by_rule {
@@ -219,12 +249,14 @@ pub struct CommandPolicy {
     pub user_dir: PathBuf,
     /// The checkout is trusted, so its `.claude/settings*.json` count.
     pub trusted: bool,
+    /// Where read-only commands may read without asking.
+    pub scope: ReadScope,
 }
 
 impl CommandPolicy {
     pub fn evaluate(&self, command: &str, cwd: &Path) -> Verdict {
         let rules = BashRules::load(&self.user_dir, cwd, self.trusted);
-        evaluate_in(&rules, command, Some(cwd))
+        evaluate_in(&rules, command, cwd, &self.scope)
     }
 }
 
@@ -256,6 +288,14 @@ mod tests {
             &json!({"permissions": {"allow": f(allow), "deny": f(deny), "ask": f(ask)}}),
         );
         r
+    }
+
+    /// A verdict for a session working in a checkout of its own.
+    fn evaluate(rules: &BashRules, command: &str) -> Verdict {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(".git"), "gitdir: .admin").unwrap();
+        let scope = ReadScope::new(&[d.path().to_path_buf()], |_| None);
+        evaluate_in(rules, command, d.path(), &scope)
     }
 
     fn wrap(script: &str) -> String {
@@ -393,13 +433,16 @@ mod tests {
             r#"{"permissions":{"allow":["Bash(just build)"]}}"#,
         )
         .unwrap();
+        let scope = ReadScope::new(std::slice::from_ref(&proj), |_| None);
         let trusted = CommandPolicy {
             user_dir: user.clone(),
             trusted: true,
+            scope: scope.clone(),
         };
         let not = CommandPolicy {
             user_dir: user,
             trusted: false,
+            scope,
         };
         assert!(matches!(
             trusted.evaluate("just build", &proj),
@@ -432,6 +475,7 @@ mod tests {
         let policy = CommandPolicy {
             user_dir: d.path().join("user"),
             trusted: true,
+            scope: ReadScope::new(std::slice::from_ref(&ws), |_| None),
         };
         for own in [&ws, &ws.join("src")] {
             let v = policy.evaluate("git status", own);

@@ -23,6 +23,8 @@ pub struct Word {
     pub vars: Vec<Expansion>,
     /// Has an unquoted glob that can match a file named like an option.
     pub loose_glob: bool,
+    /// Has any unquoted `*`, `?` or `[`, so the shell expands it against the disk.
+    pub glob: bool,
 }
 
 /// A `$name` / `${name}` the shell replaces.
@@ -37,12 +39,29 @@ pub struct Expansion {
     pub quoted: bool,
 }
 
+/// What stands before a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sep {
+    /// Nothing: the first one.
+    Start,
+    /// `;` or a newline.
+    Semi,
+    /// `&&`
+    And,
+    /// `||`
+    Or,
+    /// `|`
+    Pipe,
+}
+
 /// One simple command (or compound-command keyword line) of a script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seg {
     pub words: Vec<Word>,
     /// The raw source of the segment, trimmed.
     pub raw: String,
+    /// The operator before it.
+    pub sep: Sep,
 }
 
 /// `$` is only safe as a plain variable reference (`$x`, `${x}`, `$1`, `$?`); never `$(`,
@@ -98,6 +117,8 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
     let mut plain = true;
     let mut vars: Vec<Expansion> = Vec::new();
     let mut loose_glob = false;
+    let mut glob = false;
+    let mut sep = Sep::Start;
     let mut start = 0usize;
     let mut i = 0;
 
@@ -109,23 +130,31 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
                     plain,
                     vars: std::mem::take(&mut vars),
                     loose_glob,
+                    glob,
                 });
             }
             has = false;
             plain = true;
             loose_glob = false;
+            glob = false;
         };
     }
     macro_rules! end_seg {
-        ($at:expr) => {
+        ($at:expr, $next:expr) => {
             flush!();
-            if !words.is_empty() {
+            let ended = !words.is_empty();
+            if ended {
                 segs.push(Seg {
                     words: std::mem::take(&mut words),
                     raw: script[start..$at].trim().to_string(),
+                    sep,
                 });
             }
             words.clear();
+            // A newline after `&&`, `||` or `|` only continues the line.
+            if ended || $next != Sep::Semi {
+                sep = $next;
+            }
         };
     }
     let at = |i: usize| chars.get(i).map_or(script.len(), |c| c.0);
@@ -137,20 +166,21 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
                 flush!();
             }
             '\n' | ';' => {
-                end_seg!(pos);
+                end_seg!(pos, Sep::Semi);
                 start = pos + 1;
             }
             '&' => {
                 if chars.get(i + 1).map(|c| c.1) != Some('&') {
                     return None;
                 }
-                end_seg!(pos);
+                end_seg!(pos, Sep::And);
                 i += 1;
                 start = at(i + 1);
             }
             '|' => {
-                end_seg!(pos);
-                if chars.get(i + 1).map(|c| c.1) == Some('|') {
+                let or = chars.get(i + 1).map(|c| c.1) == Some('|');
+                end_seg!(pos, if or { Sep::Or } else { Sep::Pipe });
+                if or {
                     i += 1;
                 }
                 start = at(i + 1);
@@ -278,6 +308,7 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
             _ => {
                 let option_name_fixed = cur.starts_with("--") && cur.contains('=');
                 let could_be_option = cur.is_empty() || cur.starts_with('-') && !option_name_fixed;
+                glob |= matches!(c, '*' | '?' | '[');
                 loose_glob |= matches!(c, '*' | '?' | '[') && could_be_option;
                 cur.push(c);
                 has = true;
@@ -291,12 +322,14 @@ pub fn parse(script: &str) -> Option<Vec<Seg>> {
             plain,
             vars,
             loose_glob,
+            glob,
         });
     }
     if !words.is_empty() {
         segs.push(Seg {
             words,
             raw: script[start..].trim().to_string(),
+            sep,
         });
     }
     Some(segs)
@@ -489,7 +522,7 @@ fn sed_script_ok(script: &str) -> bool {
 
 /// `arg` is one of the `vetoed` long options or an abbreviation of one (git and GNU tools take
 /// any unambiguous prefix: `--ext-d`), with or without `=value`.
-fn long_veto(arg: &str, vetoed: &[&str]) -> bool {
+pub(super) fn long_veto(arg: &str, vetoed: &[&str]) -> bool {
     if !arg.starts_with("--") || arg.len() <= 2 {
         return false;
     }
@@ -501,7 +534,7 @@ fn long_veto(arg: &str, vetoed: &[&str]) -> bool {
 
 /// Is one of `flags` a letter of the short-option cluster `arg` (`-o`, `-o/tmp/x`, `-aC`)? The
 /// letters after one of `valued` are that option's attached value.
-fn short_veto(arg: &str, flags: &str, valued: &str) -> bool {
+pub(super) fn short_veto(arg: &str, flags: &str, valued: &str) -> bool {
     let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.starts_with('-')) else {
         return false;
     };

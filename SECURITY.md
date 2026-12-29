@@ -8,6 +8,12 @@ orochi runs coding agents on your machine. Read this before pointing it at code 
 - Claude Code's **permission mode** is the only boundary for what an agent does outside its workspace. The default is `auto`, where a classifier approves or blocks actions. Edits inside the task's workspace are allowed.
 - Permission prompts and the classifier are **not a sandbox**. An agent that gets a shell command past them can do anything you can.
 
+### Reads under Codex
+
+In `manual` and `acceptEdits`, orochi approves a read-only command Codex asks about only when what it reads is, after following symlinks, in the task's checkout, clone or attachments, in a few dependency and toolchain source directories, or in your Codex skill folders ([the list](docs/configuration.md#codex-what-runs-without-asking)). Anything else is your call, unless one of your own `allow` rules covers it. Anything in a skill folder can be read without asking.
+
+**Not covered:** this is not a read barrier. Codex may run some reads without asking orochi at all (in `manual` those it considers safe, in `acceptEdits` whatever its sandbox allows), and its sandbox lets a command read any of your files except the protected paths. `auto` and `bypassPermissions` do not use the rule.
+
 ## The daemon
 
 - **Unix socket**: trusted for the same OS user, since the CLI, TUI and Mac app use it. Agent processes are refused on a best-effort basis, so don't treat that as a hard barrier.

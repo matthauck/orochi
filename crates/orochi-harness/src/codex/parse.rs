@@ -1280,6 +1280,39 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_command_reaching_outside_the_session_reaches_the_user() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let policy = CommandPolicy {
+            user_dir: t.path().join("user"),
+            trusted: true,
+            scope: super::super::readpaths::ReadScope::new(std::slice::from_ref(&ws), |_| None),
+        };
+        let mut tr = translator(false, &[]).with_command_policy(policy);
+        let mut ask = |command: &str| {
+            tr.handle(&json!({
+                "id": 7,
+                "method": "item/commandExecution/requestApproval",
+                "params": {"itemId": "c1", "cwd": ws,
+                    "command": format!("/bin/zsh -lc '{command}'")},
+            }))
+        };
+        match ask("cat notes.txt").as_slice() {
+            [Out::Respond { result, .. }] => assert_eq!(result["decision"], "accept"),
+            _ => panic!("a read inside the checkout is answered by orochi"),
+        }
+        let out = ask("cat /etc/hosts");
+        let [Out::Event(HarnessEvent::PermissionRequest { tool, input, .. }), Out::Await { .. }] =
+            out.as_slice()
+        else {
+            panic!("a read outside the session is the user's to answer");
+        };
+        assert_eq!(tool, "Bash");
+        assert_eq!(input["command"], "/bin/zsh -lc 'cat /etc/hosts'");
+    }
+
+    #[test]
     fn a_file_change_approval_carries_the_diffs() {
         let mut tr = translator(false, &[]);
         let changes = json!([{"path": "/r/wt/01/a.rs", "kind": {"type": "update", "move_path": null},
