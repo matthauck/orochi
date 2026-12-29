@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import TrustNote from './TrustNote.svelte';
-  import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, startNewTask, store, toast, ui } from '../lib/app.svelte';
+  import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, renameRepo, startNewTask, store, toast, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
   import { repoRows, slotText } from '../lib/repos';
   import type { Slot } from '../lib/types';
@@ -95,6 +95,7 @@
   let moveBusy = $state(false);
   async function askMove(id: string, current: string) {
     confirming = null;
+    renamingId = null;
     movingId = id;
     movePath = current;
     const planned = await planRepoMove(id);
@@ -107,6 +108,32 @@
     const ok = await moveRepo(id, p);
     moveBusy = false;
     if (ok) movingId = null;
+  }
+
+  // Inline Rename form: the remote's new URL, for a repo renamed or moved on its host.
+  let renamingId = $state<string | null>(null);
+  let renameUrl = $state('');
+  let renameBusy = $state(false);
+  function askRename(id: string, current: string) {
+    confirming = null;
+    movingId = null;
+    renamingId = id;
+    renameUrl = current;
+  }
+  async function doRename(id: string) {
+    const u = renameUrl.trim();
+    if (!u || renameBusy) return;
+    renameBusy = true;
+    const r = await renameRepo(id, u);
+    renameBusy = false;
+    if (!r) return;
+    renamingId = null;
+    // The directory still has the old name: offer the move when the new one puts it elsewhere.
+    const planned = await planRepoMove(id);
+    if (planned && planned !== r.root_path && !movingId && !renamingId && !confirming) {
+      movingId = id;
+      movePath = planned;
+    }
   }
 
   async function discover() {
@@ -172,8 +199,9 @@
           <button class="ghost danger" onclick={() => askRemove(r.repo.id)}>Remove</button>
         {:else}
           <button class="ghost" aria-expanded={rulesId === r.repo.id} onclick={() => void openRules(r.repo.id)} title="Your own instructions for every agent in this repo (kept by orochi, outside the repo)">Rules…</button>
+          <button class="ghost" onclick={() => askRename(r.repo.id, r.repo.remote_url)} title="Its remote was renamed or moved: point it at the new URL, keeping tasks and worktrees">Rename…</button>
           <button class="ghost" onclick={() => void askMove(r.repo.id, r.repo.root_path)} title="Move its clone to another directory under repos_root">Move…</button>
-          <button class="ghost danger" onclick={() => { movingId = null; askRemove(r.repo.id); }} title="Unregister this repo">Remove</button>
+          <button class="ghost danger" onclick={() => { movingId = null; renamingId = null; askRemove(r.repo.id); }} title="Unregister this repo">Remove</button>
         {/if}
       </div>
       {#if confirming === r.repo.id}
@@ -206,6 +234,17 @@
             <button type="submit" disabled={rulesBusy || rulesText === rulesSaved}>Save <kbd>⌘↵</kbd></button>
             <button type="button" class="ghost" onclick={() => (rulesId = null)}>Cancel</button>
           </div>
+        </form>
+      {/if}
+      {#if renamingId === r.repo.id}
+        <form class="confirm" aria-label="Rename {r.label}" onsubmit={(e) => { e.preventDefault(); void doRename(r.repo.id); }}>
+          <span>New git URL</span>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="mono move" bind:value={renameUrl} autofocus spellcheck="false" autocomplete="off" autocapitalize="off"
+            onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); renamingId = null; } }} />
+          <button type="submit" disabled={renameBusy || !renameUrl.trim() || renameUrl.trim() === r.repo.remote_url}>{renameBusy ? 'Checking…' : 'Rename'}</button>
+          <button type="button" class="ghost" onclick={() => (renamingId = null)}>Cancel</button>
+          <span class="dim">Tasks and worktrees stay as they are.</span>
         </form>
       {/if}
       {#if movingId === r.repo.id}

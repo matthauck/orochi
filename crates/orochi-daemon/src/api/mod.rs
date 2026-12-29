@@ -234,6 +234,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/repos/{id}", axum::routing::delete(repos::remove))
         .route("/api/repos/discover", post(repos::discover))
         .route("/api/repos/{id}/move", post(repos::move_repo))
+        .route("/api/repos/{id}/rename", post(repos::rename_repo))
         .route(
             "/api/repos/{id}/prune-branches",
             post(repos::prune_branches),

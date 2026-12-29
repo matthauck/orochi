@@ -312,6 +312,22 @@ pub fn bare_origin_url(bare: &Path) -> Option<String> {
     None
 }
 
+/// Ask the remote at `url` for its branches, as a check that it exists and can be read. Run in
+/// `bare`, so the repo's own git config (credentials, ssh command) applies.
+pub async fn check_remote(bare: &Path, url: &str) -> Result<()> {
+    if url.starts_with('-') {
+        return Err(GitError::InvalidUrl(url.to_string()));
+    }
+    run(bare, &["ls-remote", "--heads", "--", url]).await?;
+    Ok(())
+}
+
+/// Point `origin` of the bare repo (and so of all its worktrees) at `url`.
+pub async fn set_origin_url(bare: &Path, url: &str) -> Result<()> {
+    run(bare, &["config", "remote.origin.url", url]).await?;
+    Ok(())
+}
+
 /// True when `repo_root` holds a complete orochi layout (`add_repo` writes `.orochi/repo.toml`
 /// last, so a clone interrupted before that has none).
 pub fn is_complete_layout(repo_root: &Path) -> bool {

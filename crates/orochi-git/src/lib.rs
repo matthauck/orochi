@@ -42,10 +42,11 @@ pub use push::{
 pub use relocate::{rebase_path, registered_worktrees, repair_worktrees};
 pub use repo::{
     add_repo, add_repo_at, add_repo_with_progress, bare_origin_url, branch_in_other_worktree,
-    checked_out_branches, cleanup_partial, current_branch, detect_default_branch, discover,
-    ensure_pool, ensure_pool_with_progress, is_complete_layout, list_slots, parse_progress_line,
-    plan_repo, plan_repo_flat, upstream_branch, worktree_heads, CloneProgress, CloneStep, Hooks,
-    RepoBazel, RepoConfig, RepoInfo, RepoJobserver, RepoLayout, SlotInfo, REFSPEC,
+    check_remote, checked_out_branches, cleanup_partial, current_branch, detect_default_branch,
+    discover, ensure_pool, ensure_pool_with_progress, is_complete_layout, list_slots,
+    parse_progress_line, plan_repo, plan_repo_flat, set_origin_url, upstream_branch,
+    worktree_heads, CloneProgress, CloneStep, Hooks, RepoBazel, RepoConfig, RepoInfo,
+    RepoJobserver, RepoLayout, SlotInfo, REFSPEC,
 };
 pub use seed::awaits_first_push;
 pub use slot::{

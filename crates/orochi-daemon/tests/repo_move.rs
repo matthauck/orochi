@@ -465,3 +465,121 @@ async fn move_to_a_changed_repos_root() {
     assert_eq!(v["moved"], false);
     assert_eq!(v["from"], v["to"]);
 }
+
+/// `POST /api/repos/:id/rename`: the remote moved; the same repo follows it with its tasks.
+#[tokio::test]
+async fn rename_follows_the_remote_and_keeps_tasks() {
+    let e = setup(FakeHarness::scripted(vec![working_turn()])).await;
+    let rid = e.add_repo().await;
+    let before = e.repo(&rid).await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "work", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let t = e
+        .wait_task(&tid, "got a slot", |t| {
+            t["slot_id"].is_string() && t["agent_state"] == "running"
+        })
+        .await;
+    // `running` shows before the message reaches the agent; only then can its turn be ended.
+    for _ in 0..200 {
+        if !e.fake.sent().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!e.fake.sent().is_empty());
+
+    let old_url = e.remote.display().to_string();
+    let new_remote = e.tmp.path().join("neworg").join("renamed");
+    let new_url = new_remote.display().to_string();
+    let path = format!("/api/repos/{rid}/rename");
+    let bare = PathBuf::from(before["bare_path"].as_str().unwrap());
+
+    // Nothing answers there yet: refused, and nothing changed.
+    let (st, v) = e.post(&path, json!({"remote_url": new_url})).await;
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(e.repo(&rid).await, before);
+    assert_eq!(orochi_git::bare_origin_url(&bare), Some(old_url.clone()));
+
+    std::fs::create_dir_all(new_remote.parent().unwrap()).unwrap();
+    std::fs::rename(&e.remote, &new_remote).unwrap();
+    // Allowed while a session is at work: no path changes.
+    let (st, v) = e.post(&path, json!({"remote_url": new_url})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["id"], rid.as_str());
+    assert_eq!(v["name"], "renamed");
+    assert_eq!(v["full_name"], "neworg/renamed");
+    assert_eq!(v["remote_url"], new_url);
+    assert_eq!(v["root_path"], before["root_path"]);
+    assert_eq!(e.repo(&rid).await, v);
+    assert_eq!(orochi_git::bare_origin_url(&bare), Some(new_url.clone()));
+    git(&bare, &["fetch", "-q", "origin"]);
+    let after = e.task(&tid).await;
+    assert_eq!(after["repo_id"], rid.as_str());
+    assert_eq!(after["slot_id"], t["slot_id"]);
+
+    // The same URL again changes nothing.
+    let (st, again) = e.post(&path, json!({"remote_url": new_url})).await;
+    assert_eq!((st, &again), (200, &v));
+
+    // The directory can follow the new name.
+    e.fake.end_turns();
+    e.wait_task(&tid, "went idle", |t| t["agent_state"] == "idle")
+        .await;
+    let (st, m) = e.move_repo(&rid, json!({})).await;
+    assert_eq!(st, 200, "{m}");
+    let want = e.config.repos_root.join("local/neworg/renamed");
+    assert_eq!(m["repo"]["root_path"], want.display().to_string());
+}
+
+#[tokio::test]
+async fn rename_refuses_bad_urls_and_another_repos_url() {
+    let e = setup(FakeHarness::scripted(vec![])).await;
+    let rid = e.add_repo().await;
+    let path = format!("/api/repos/{rid}/rename");
+    for url in ["", "nonsense"] {
+        let (st, v) = e.post(&path, json!({"remote_url": url})).await;
+        assert_eq!(st, 400, "{url:?}: {v}");
+    }
+    let other = e.tmp.path().join("second").join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let url = other.display().to_string();
+    let (st, v) = e.post("/api/repos", json!({"remote_url": url})).await;
+    assert_eq!(st, 202, "{v}");
+    let (st, v) = e.post(&path, json!({"remote_url": url})).await;
+    assert_eq!(st, 409, "{v}");
+    let (st, _) = e
+        .post("/api/repos/nope/rename", json!({"remote_url": url}))
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn removal_with_files_is_announced_once() {
+    let e = setup(FakeHarness::scripted(vec![])).await;
+    let rid = e.add_repo().await;
+    let root = PathBuf::from(e.repo(&rid).await["root_path"].as_str().unwrap());
+    let mut rx = e.state.bus.subscribe();
+    let (st, v) = e
+        .req(
+            "DELETE",
+            &format!("/api/repos/{rid}?delete_files=true"),
+            None,
+        )
+        .await;
+    assert_eq!(st, 204, "{v}");
+    assert!(!root.exists());
+    let mut removed = 0;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, orochi_core::Event::RepoRemoved { .. }) {
+            removed += 1;
+        }
+    }
+    assert_eq!(removed, 1);
+}
