@@ -13,23 +13,27 @@ import NIOHTTP1
 ///   handler and replays the buffered bytes; the static handler answers with `Connection: close`
 ///   and closes, so the next request arrives on a new connection and is routed again.
 ///
-/// Bytes that arrive while the forward is being opened are appended to the buffer and replayed
-/// with the head, so nothing is lost or reordered. A half-close seen meanwhile is replayed after.
+/// While the forward is being opened the socket is not read, so a large upload waits in the
+/// sender (TCP backpressure) rather than here. The few bytes of a read already under way are
+/// appended to the buffer and replayed with the head, so nothing is lost or reordered. A
+/// half-close seen meanwhile is replayed after.
 ///
 /// A connection that has not sent a whole head within `headTimeout` is closed.
-final class RouteSniffer: ChannelInboundHandler {
+final class RouteSniffer: ChannelDuplexHandler {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
+    typealias OutboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
 
     static let maxHead = 64 * 1024
-    /// Cap on bytes held while the forward is opening.
-    static let maxPending = 1 << 20
 
     private enum State { case sniffing, deciding, passthrough, closed }
 
     private var state = State.sniffing
     private var buffer = ByteBuffer()
     private var sawInputClosed = false
+    /// A read asked for while deciding, issued once the bytes have somewhere to go.
+    private var heldRead = false
     private let headTimeout: TimeAmount
     private var headDeadline: Scheduled<Void>?
     private let openAPI: () -> EventLoopFuture<Channel>
@@ -75,7 +79,14 @@ final class RouteSniffer: ChannelInboundHandler {
         case .deciding:
             var incoming = unwrapInboundIn(data)
             buffer.writeBuffer(&incoming)
-            if buffer.readableBytes > Self.maxPending { abort(context) }
+        }
+    }
+
+    func read(context: ChannelHandlerContext) {
+        if state == .deciding {
+            heldRead = true
+        } else {
+            context.read()
         }
     }
 
@@ -153,6 +164,11 @@ final class RouteSniffer: ChannelInboundHandler {
         context.fireChannelRead(wrapInboundOut(out))
         context.fireChannelReadComplete()
         if sawInputClosed { context.fireUserInboundEventTriggered(ChannelEvent.inputClosed) }
+        if heldRead {
+            heldRead = false
+            // From the end of the pipeline: the glue behind this handler applies its own backpressure.
+            context.channel.read()
+        }
     }
 
     // MARK: Parsing (static, for tests)

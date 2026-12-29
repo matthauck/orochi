@@ -13,7 +13,7 @@ final class RouteTests: XCTestCase {
     override func setUp() async throws {
         key = try softwareKey()
         target = try HTTPTarget()
-        ssh = try SSHFixture(authorized: key, stdout: "tok-0123456789abcdef\n")
+        ssh = try SSHFixture(authorized: key, stdout: "tok-0123456789abcdef\n", forwardDelay: .milliseconds(100))
         let fm = FileManager.default
         web = fm.temporaryDirectory.appendingPathComponent("orochi-route-\(UUID().uuidString)")
         try fm.createDirectory(at: web.appendingPathComponent("assets"), withIntermediateDirectories: true)
@@ -79,6 +79,16 @@ final class RouteTests: XCTestCase {
         let web = try await rawExchange(port: port, pieces: ["GET /nope HTTP/1.1\r\nHo", "st: a\r\n\r\n"])
         XCTAssertTrue(web.contains("<html>bundled</html>"), web)
         XCTAssertTrue(web.lowercased().contains("connection: close"), web)
+    }
+
+    /// An upload arrives over loopback much faster than the forward opens; it waits, whole.
+    func testLargeUploadWhileForwardOpens() async throws {
+        let body = Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ $0 >> 8) })
+        let sum = body.reduce(UInt64(0)) { $0 &* 31 &+ UInt64($1) }
+        var request = URLRequest(url: URL(string: base.absoluteString + "/api/attachments?name=a.jpg")!)
+        request.httpMethod = "POST"
+        let (_, resp) = try await URLSession(configuration: .ephemeral).upload(for: request, from: body)
+        XCTAssertEqual((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Body"), "\(body.count):\(sum)")
     }
 
     func testOversizedHeadIsClosed() async throws {

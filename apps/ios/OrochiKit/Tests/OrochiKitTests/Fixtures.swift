@@ -53,19 +53,24 @@ final class HTTPTarget: @unchecked Sendable {
         typealias OutboundOut = HTTPServerResponsePart
         let healthStatus: HTTPResponseStatus
         var head: HTTPRequestHead?
+        var received = 0
+        var sum: UInt64 = 0
         let recorder: Recorder
         init(healthStatus: HTTPResponseStatus, recorder: Recorder) { self.healthStatus = healthStatus; self.recorder = recorder }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             switch unwrapInboundIn(data) {
-            case .head(let h): head = h; recorder.add(h.headers["Connection"].first)
-            case .body: break
+            case .head(let h): head = h; received = 0; sum = 0; recorder.add(h.headers["Connection"].first)
+            case .body(let b):
+                received += b.readableBytes
+                for byte in b.readableBytesView { sum = sum &* 31 &+ UInt64(byte) }
             case .end:
                 guard let h = head else { return }
                 let isHealth = h.uri == "/api/health"
                 let body = isHealth ? "ok" : "echo:\(h.uri)"
                 var headers = HTTPHeaders()
                 headers.add(name: "Content-Length", value: String(body.utf8.count))
+                headers.add(name: "X-Body", value: "\(received):\(sum)")
                 context.write(wrapOutboundOut(.head(.init(version: h.version, status: isHealth ? healthStatus : .ok, headers: headers))), promise: nil)
                 context.write(wrapOutboundOut(.body(.byteBuffer(context.channel.allocator.buffer(string: body)))), promise: nil)
                 context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
@@ -130,7 +135,8 @@ final class SSHFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var accepted: [Channel] = []
 
-    init(authorized: DeviceKey, stdout: String = "", stderr: String = "", exitStatus: Int = 0) throws {
+    /// `forwardDelay`: how long a forward takes to open (a real host is a round trip or more away).
+    init(authorized: DeviceKey, stdout: String = "", stderr: String = "", exitStatus: Int = 0, forwardDelay: TimeAmount = .zero) throws {
         let hostKey = self.hostKey
         let allowed = authorized.nioKey.publicKey
         let box = Box()
@@ -144,7 +150,8 @@ final class SSHFixture: @unchecked Sendable {
                             role: .server(.init(hostKeys: [hostKey], userAuthDelegate: FixtureAuthDelegate(allowed: allowed))),
                             allocator: ch.allocator,
                             inboundChildChannelInitializer: { child, type in
-                                SSHFixture.initChild(child, type, stdout: stdout, stderr: stderr, exitStatus: exitStatus)
+                                SSHFixture.initChild(
+                                    child, type, stdout: stdout, stderr: stderr, exitStatus: exitStatus, forwardDelay: forwardDelay)
                             })
                     ])
                 }
@@ -171,7 +178,7 @@ final class SSHFixture: @unchecked Sendable {
     }
 
     static func initChild(
-        _ child: Channel, _ type: SSHChannelType, stdout: String, stderr: String, exitStatus: Int
+        _ child: Channel, _ type: SSHChannelType, stdout: String, stderr: String, exitStatus: Int, forwardDelay: TimeAmount
     ) -> EventLoopFuture<Void> {
         switch type {
         case .session:
@@ -185,6 +192,8 @@ final class SSHFixture: @unchecked Sendable {
             return child.eventLoop.makeCompletedFuture {
                 try child.pipeline.syncOperations.addHandler(SSHDataCodec())
                 try child.pipeline.syncOperations.addHandler(ours)
+            }.flatMap {
+                child.eventLoop.scheduleTask(in: forwardDelay) {}.futureResult
             }.flatMap {
                 ClientBootstrap(group: child.eventLoop)
                     .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
