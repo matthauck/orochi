@@ -51,6 +51,9 @@ const TEAMS_REFRESH: Duration = Duration::from_secs(3600);
 /// Teams with more members than this are ignored for "teammate" purposes (an org-wide team
 /// would make everyone a teammate).
 pub(crate) const TEAM_MEMBER_CAP: usize = 200;
+/// Most teams whose members one refresh fetches; further teams of mine are still listed, but
+/// contribute no teammates.
+const TEAM_FETCH_CAP: usize = 200;
 
 /// Timing knobs of a forge's poll loop. Defaults are the production values; tests shrink them
 /// through [`ForgeRuntime::set_timing`].
@@ -1233,11 +1236,22 @@ impl AppState {
             .collect();
         let me = c.me.to_ascii_lowercase();
         let mut members = Vec::new();
-        for t in &teams {
-            let logins: Vec<String> = match forge.team_members(&t.org, &t.slug).await {
+        if teams.len() > TEAM_FETCH_CAP {
+            tracing::info!(
+                forge = %rt.cfg.id, teams = teams.len(),
+                "too many teams; only the members of the first {TEAM_FETCH_CAP} are fetched"
+            );
+        }
+        for (i, t) in teams.iter().enumerate() {
+            let fetched = if i < TEAM_FETCH_CAP {
+                forge.team_members(&t.org, &t.slug).await
+            } else {
+                Ok(vec![])
+            };
+            let logins: Vec<String> = match fetched {
                 Ok(m) if m.len() > TEAM_MEMBER_CAP => {
                     tracing::info!(
-                        team = %format!("{}/{}", t.org, t.slug), members = m.len(),
+                        team = %format!("{}/{}", t.org, t.slug),
                         "team too large; its members are not counted as teammates"
                     );
                     vec![]

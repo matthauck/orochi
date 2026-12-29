@@ -812,3 +812,30 @@ async fn pr_detail_reports_the_merge_queue() {
     m.on("POST", "/graphql", Reply::json(&with));
     assert!(forge(&m).pr_detail(&pr).await.unwrap().merge_queued);
 }
+
+#[tokio::test]
+async fn a_large_team_is_not_read_to_the_end() {
+    let m = Mock::start().await;
+    let page = |n: usize| {
+        let logins: Vec<_> = (0..100)
+            .map(|i| serde_json::json!({"login": format!("u{n}-{i}")}))
+            .collect();
+        serde_json::to_string(&logins).unwrap()
+    };
+    // Every page links to another.
+    for n in 1..=4 {
+        let next = format!(
+            "<{{BASE}}/orgs/acme/teams/all/members?page={}>; rel=\"next\"",
+            n + 1
+        );
+        let reply = Reply::json(&page(n)).header("link", &next);
+        let reply = match n {
+            1 => reply,
+            _ => reply.when_query(&format!("page={n}")),
+        };
+        m.on("GET", "/orgs/acme/teams/all/members", reply);
+    }
+    let members = forge(&m).team_members("acme", "all").await.unwrap();
+    assert_eq!(members.len(), 300);
+    assert_eq!(m.hits().len(), 3);
+}

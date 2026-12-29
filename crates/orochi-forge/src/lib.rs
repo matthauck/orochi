@@ -75,6 +75,7 @@ pub trait Forge: Send + Sync {
         ))
     }
     /// Logins of the members of team `org`/`slug` (GitHub `GET /orgs/{org}/teams/{slug}/members`).
+    /// A very large team's list may be truncated, to no fewer than 201.
     async fn team_members(&self, _org: &str, _slug: &str) -> Result<Vec<String>> {
         Err(ForgeError::Config("team members are not supported".into()))
     }
