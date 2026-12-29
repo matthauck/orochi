@@ -575,28 +575,39 @@ impl AppState {
         Ok(handle)
     }
 
-    /// Make sure the task has a live session process, resuming it if it was reaped/stopped.
     /// The task's worktree was deleted from disk: nothing in it can be saved, but its branch
     /// lives in the repo. Forget the slot and start over like an unarchived task: a fresh
     /// session (Claude cannot resume in another directory) that [`Self::ensure_session`] puts
     /// on a new worktree of that branch with a recap. An idle process still sitting in the
-    /// deleted folder goes first; a running turn is left to finish.
+    /// deleted folder goes first; a running turn is left to finish. When the whole clone is
+    /// missing nothing is touched: `409` until it is back.
     async fn recover_gone_worktree(self: &Arc<Self>, task_id: &TaskId) -> ApiResult<()> {
+        let task = self.store.get_task(task_id).await?;
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        if let Err(e) = crate::worktrees::require_clone(&repo) {
+            return match self.session_handle(task_id) {
+                Some(h) if h.running() => Ok(()),
+                _ => Err(e),
+            };
+        }
         let Some(slot) = self.store.slot_for_task(task_id).await? else {
             return Ok(());
         };
         if orochi_git::is_worktree_root(&slot.path).await {
+            // None when the daemon started while the clone was missing.
+            if !lock(&self.watchers).contains_key(task_id) {
+                self.start_watcher(&task, &slot).await;
+            }
             return Ok(());
         }
-        let task = self.store.get_task(task_id).await?;
+        crate::worktrees::require_clone(&repo)?;
         if let Some(h) = self.session_handle(task_id) {
             if h.running() {
                 return Ok(());
             }
             self.shutdown_session(&h, ExitMode::Reap).await;
         }
-        let repo = self.store.get_repo(&task.repo_id).await?;
-        if !self.forget_if_gone(&repo, &slot).await {
+        if !self.forget_if_gone(&repo, &slot).await? {
             return Ok(());
         }
         let harness = self.harness_name_for(&task).await;
@@ -619,6 +630,7 @@ impl AppState {
         Ok(())
     }
 
+    /// Make sure the task has a live session process, resuming it if it was reaped/stopped.
     pub(crate) async fn ensure_session(
         self: &Arc<Self>,
         task_id: &TaskId,
@@ -2044,6 +2056,13 @@ impl AppState {
         for (task, slot, s, hid) in to_resume {
             if lock(&self.sessions).len() >= self.config().max_sessions as usize {
                 continue; // resumed lazily on the next message
+            }
+            if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+                if let Err(e) = crate::worktrees::require_clone(&repo) {
+                    // Resumed lazily too, once the clone is back.
+                    tracing::warn!(task = %task.id, error = %e, "session not resumed");
+                    continue;
+                }
             }
             let cwd = match &slot {
                 Some(slot) => slot.path.clone(),

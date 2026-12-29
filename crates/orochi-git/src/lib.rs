@@ -31,9 +31,9 @@ pub use diff::{
 pub use error::{GitError, Result};
 pub use log::{head_commit, log_range, ref_commit, resolve_commit_sha, LogCommit};
 pub use pool::{
-    add_slot, add_slot_unchecked, ensure_main, is_worktree_root, main_path, next_slot_name,
-    prune_worktrees, purge_all_trash, purge_trash, refresh_main, remove_slot, trash_slot,
-    trashed_dirs, MainRefresh, MAIN_NAME, TRASH_NAME,
+    add_slot, add_slot_unchecked, bare_present, ensure_main, is_worktree_root, main_path,
+    next_slot_name, prune_worktrees, purge_all_trash, purge_trash, refresh_main, remove_slot,
+    trash_slot, trashed_dirs, MainRefresh, MAIN_NAME, TRASH_NAME,
 };
 pub use push::{
     branch_head, commits_ahead_of_default, push_commit, push_summary, valid_branch_name,
