@@ -9,6 +9,7 @@ mod perm;
 pub mod pricing;
 pub mod protect;
 pub mod readonly;
+pub mod readpaths;
 
 pub use models::{list_models, CodexModel};
 pub use parse::{rate_limits, tool_result, tool_use, ApprovalKind, Out, Translator, TurnState};
@@ -186,6 +187,25 @@ impl CodexConfig {
     }
 }
 
+/// Where `spec`'s read-only commands may read without asking: its checkout, clone and
+/// attachments, plus the fixed tool directories of [`readpaths::ReadScope::new`], found
+/// through the environment the session runs in.
+fn read_scope(spec: &SessionSpec) -> readpaths::ReadScope {
+    let dirs: Vec<PathBuf> = std::iter::once(&spec.cwd)
+        .chain(&spec.read_dirs)
+        .chain(&spec.add_dirs)
+        .cloned()
+        .collect();
+    readpaths::ReadScope::new(&dirs, |key| {
+        let set = spec.env.iter().rev().find(|(k, _)| k == key);
+        match (set, &spec.base_env) {
+            (Some((_, v)), _) => Some(v.clone()),
+            (None, Some(base)) => base.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+            (None, None) => std::env::var(key).ok(),
+        }
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct CodexAdapter {
     cfg: CodexConfig,
@@ -252,6 +272,7 @@ impl CodexAdapter {
                     .clone()
                     .unwrap_or_else(|| crate::tmux::transcript::claude_config_dir(&spec.env)),
                 trusted: !spec.untrusted_workspace,
+                scope: read_scope(spec),
             });
         }
         tr

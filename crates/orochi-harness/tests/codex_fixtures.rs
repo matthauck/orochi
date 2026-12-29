@@ -152,6 +152,7 @@ fn policy(dir: &std::path::Path) -> orochi_harness::codex::cmdpolicy::CommandPol
     orochi_harness::codex::cmdpolicy::CommandPolicy {
         user_dir: dir.to_path_buf(),
         trusted: true,
+        scope: orochi_harness::codex::readpaths::ReadScope::new(&["/work/proj".into()], |_| None),
     }
 }
 

@@ -435,6 +435,7 @@ impl AppState {
                     tracing::warn!(error = %e, "could not create the trusted checkouts' directory");
                 }
                 spec.write_dirs = crate::clone_write_dirs(&repo.root_path);
+                spec.read_dirs = vec![repo.root_path.clone()];
                 spec.deny_paths = Some(crate::protected_paths_for(
                     &self.config(),
                     Some(&repo.root_path),

@@ -69,6 +69,9 @@ pub struct SessionSpec {
     pub base_env: Option<std::sync::Arc<Vec<(String, String)>>>,
     /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
     pub add_dirs: Vec<PathBuf>,
+    /// Codex only: directories, besides `cwd` and `add_dirs`, whose files read-only shell
+    /// commands may read without asking (the repo's clone).
+    pub read_dirs: Vec<PathBuf>,
     /// Directories outside the cwd the agent's shell commands may write (Codex's sandbox: a
     /// clone's `.bare/`, where commits go), minus `edit_protected_paths`.
     pub write_dirs: Vec<PathBuf>,
@@ -137,6 +140,7 @@ impl SessionSpec {
             env: Vec::new(),
             base_env: None,
             add_dirs: Vec::new(),
+            read_dirs: Vec::new(),
             write_dirs: Vec::new(),
             edit_protected_paths: Vec::new(),
             deny_paths: None,

@@ -42,6 +42,19 @@ Each task can override all three at creation (`orochi task new --mode/--model/--
 
 `auto` lets Claude's classifier approve or block actions itself; orochi's approval inbox is mostly bypassed (see `crates/orochi-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orochi's, so it is refused (config load and API) unless `allow_bypass_permissions = true`. Turning it off and reloading stops the sessions running in that mode.
 
+### Codex: what runs without asking
+
+In `manual` and `acceptEdits`, orochi answers some of Codex's command approvals itself, about as Claude Code does: your Claude `Bash` allow, ask and deny rules apply, and a read-only command (`ls`, `cat`, `rg`, `git status` and the like, and `cd`) is approved when **every path it reads** is, after following symlinks, inside one of:
+
+- the task's checkout and the repository's clone (`.bare/` and `wt/main` included);
+- the task's attachments;
+- dependency and toolchain sources: `$CARGO_HOME/registry/src`, `$CARGO_HOME/git/checkouts`, `toolchains/*/lib/rustlib/src` under `$RUSTUP_HOME`, and Go's module cache;
+- your Codex skills: `$CODEX_HOME/skills` (`~/.codex/skills`) and `~/.agents/skills`. **Anything you put in a skill folder can be read without asking**, a secrets file included. What is beside `skills` (`auth.json`) cannot, and neither can what a link in a skill folder points to outside these places, or anything in a `skills` directory that is itself a link.
+
+Otherwise you are asked. You are also asked when orochi cannot tell what is read (a variable the script does not set, a `cd` after `||` or in a loop) and for options that follow symlinks while recursing (`grep -R`, `rg -L`, `find -L`, `tree -l`, `ls -RL`). Device files such as `/dev/null` are fine. A glob counts everything it matches, links included: `wc -l *` next to Bazel's `bazel-*` links asks. An `allow` rule (`Bash(cat:*)`) still exempts a command from all of this.
+
+This only covers what Codex asks orochi about. Codex may run some reads without asking: in `manual` those it considers safe itself, and in `acceptEdits` whatever its sandbox allows, which includes reading anywhere but the protected paths.
+
 ## Archiving done tasks
 
 `prune_stale_branches = true` (default: on). The hourly retention sweep deletes every repo's local branches that lose no commit by going: merged into the default branch, or with every commit on origin (e.g. the local copy of each remote branch older clones made). Branches of tasks still being worked on, branches checked out anywhere and pushed-but-unmerged branches you kept when archiving stay. Nothing is fetched and the remote is never touched. `orochi repo prune-branches <repo> [--dry-run]` does it on demand (api.md, `POST /api/repos/:id/prune-branches`). Archiving a task deletes its merged branch regardless of this setting, and asks about an unmerged one.
