@@ -445,7 +445,8 @@ async fn open_terminals_are_limited() {
     assert_eq!(e.state.open_terminal_count(), 1);
     // The terminal that is open can still be reached.
     drop(e.ws(&first).await);
-    let (st, v) = e.archive(&first, json!({})).await;
+    // The login shell may still be running its startup files, which counts as busy.
+    let (st, v) = e.archive(&first, json!({"kill_terminal": true})).await;
     assert_eq!(st, 200, "{v}");
     let _ws = e.ws(&second).await;
     assert_eq!(e.state.open_terminal_count(), 1);
