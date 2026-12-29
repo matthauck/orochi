@@ -7072,8 +7072,9 @@ async fn session_temp_dirs_of_archived_tasks_are_pruned() {
 
 #[tokio::test]
 async fn an_agent_is_asked_to_tidy_a_large_temp_dir() {
-    // An empty script holds the turn open: the agent is at work.
-    let (e, tid) = running_task(FakeHarness::scripted(vec![vec![]])).await;
+    // Empty scripts hold the turn open, also once the request is steered into it: the agent is
+    // at work until the test ends the turn.
+    let (e, tid) = running_task(FakeHarness::scripted(vec![vec![], vec![]])).await;
     let sid = "aaaaaaaa-0000-4000-8000-000000000001";
     let asked = || async {
         transcript_users(&e, &tid)
