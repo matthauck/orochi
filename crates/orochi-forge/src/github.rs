@@ -1,12 +1,14 @@
 //! GitHub (github.com and GitHub Enterprise Server) implementation of [`Forge`].
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use orochi_core::{TeamRef, Timestamp};
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH};
+use reqwest::redirect::Policy;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -84,6 +86,7 @@ struct Page {
 
 pub struct GitHubForge {
     client: reqwest::Client,
+    follow_redirects: Arc<AtomicBool>,
     rest_base: String,
     graphql_url: String,
     token: String,
@@ -116,8 +119,7 @@ impl GitHubForge {
             token,
         )?;
         f.max_pages = cfg.max_pages.max(1);
-        f.exclude = ExcludeSet::new(&cfg.exclude_owners);
-        Ok(f)
+        Ok(f.with_exclude_owners(&cfg.exclude_owners))
     }
 
     /// Build a client against explicit REST/GraphQL URLs (used for GHE overrides and tests).
@@ -126,12 +128,25 @@ impl GitHubForge {
         graphql_url: impl Into<String>,
         token: impl Into<String>,
     ) -> Result<Self> {
+        let follow = Arc::new(AtomicBool::new(true));
+        let following = follow.clone();
+        // With excluded owners no redirect is followed: a renamed or transferred repo answers
+        // under its old name with one that does not say who owns it now.
+        let redirects = Policy::custom(move |attempt| {
+            if following.load(Ordering::Relaxed) {
+                Policy::default().redirect(attempt)
+            } else {
+                attempt.stop()
+            }
+        });
         let client = reqwest::Client::builder()
             .user_agent(concat!("orochi-forge/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(redirects)
             .build()?;
         Ok(Self {
             client,
+            follow_redirects: follow,
             rest_base: rest_base.into().trim_end_matches('/').to_string(),
             graphql_url: graphql_url.into(),
             token: token.into(),
@@ -153,6 +168,8 @@ impl GitHubForge {
         S: AsRef<str>,
     {
         self.exclude = ExcludeSet::new(owners);
+        self.follow_redirects
+            .store(self.exclude.is_empty(), Ordering::Relaxed);
         self
     }
 
@@ -604,6 +621,12 @@ impl Forge for GitHubForge {
             &format!("{base}/issues/{}/comments", pr.number),
             &[("per_page", "100")],
         )?;
+        // GraphQL resolves a renamed or transferred repo's old name without saying so. With
+        // excluded owners, read the pull alone first: REST answers that name with a redirect,
+        // which is not followed, so nothing else is asked.
+        if !self.exclude.is_empty() {
+            self.get_page(&pull_url, Cache::Detail).await?;
+        }
         let (pull, reviews, comments, threads) = tokio::try_join!(
             self.get_page(&pull_url, Cache::Detail),
             self.get_all(&reviews_url, None, Cache::Detail),

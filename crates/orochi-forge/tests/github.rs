@@ -839,3 +839,33 @@ async fn a_large_team_is_not_read_to_the_end() {
     assert_eq!(members.len(), 300);
     assert_eq!(m.hits().len(), 3);
 }
+
+#[tokio::test]
+async fn a_repo_that_moved_is_not_followed_when_owners_are_excluded() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let moved = || {
+        Reply::json(r#"{"message":"Moved Permanently"}"#)
+            .status(301)
+            .header("location", "{BASE}/repositories/1/pulls/42")
+    };
+    m.on("GET", "/repos/acme/widgets/pulls/42", moved());
+    m.on(
+        "GET",
+        "/repositories/1/pulls/42",
+        Reply::json(&fx("pull.json")),
+    );
+    let pr = PrRef::new("acme", "widgets", 42);
+    let f = excluding(&m, &["elsewhere"]);
+    for err in [
+        f.pr_detail(&pr).await.unwrap_err(),
+        f.pr_updated_at(&pr).await.unwrap_err(),
+    ] {
+        assert!(err.is_not_found(), "{err}");
+    }
+    assert_eq!(m.count("GET", "/repositories/1/pulls/42"), 0);
+    assert_eq!(m.count("POST", "/graphql"), 0);
+    // Without exclusions a renamed repo still answers.
+    forge(&m).pr_detail(&pr).await.unwrap();
+    assert!(m.count("GET", "/repositories/1/pulls/42") > 0);
+}

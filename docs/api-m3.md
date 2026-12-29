@@ -310,7 +310,7 @@ exclude_owners = ["some-org"]    # case-insensitive owner/org logins; default []
                                # Setting it replaces the default; [] is allowed (no exclusion).
 ```
 
-`exclude_owners` is enforced below everything else (`orochi-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
+`exclude_owners` is enforced below everything else (`orochi-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. Because a renamed or transferred repo still answers under its old name, a forge with excluded owners follows no HTTP redirect (such a PR counts as gone from that name) and reads a PR over REST before asking GraphQL about it. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
 
 ```toml
 [notifications]
