@@ -91,17 +91,28 @@ impl AppState {
                 updated_input: None,
             });
         }
-        let perm = self
-            .store
-            .create_permission(&task_id, session_id, tool, tool_use_id, &input)
-            .await?;
-        // Armed from the moment the row exists: the caller may drop this future at any await
-        // below (a harness withdrawing the question), and the row must not stay pending.
-        let mut guard = DisconnectGuard {
-            state: self.clone(),
-            id: perm.id.clone(),
-            armed: true,
+        // The caller may drop this future at any await (a harness withdrawing the question), and
+        // the row must not stay pending. Creating it and arming its guard is a task of its own:
+        // dropped halfway through the insert, the row would exist with no guard; as a task it
+        // finishes, and its unclaimed guard then denies the row.
+        let create = {
+            let (state, task_id, session_id) = (self.clone(), task_id.clone(), session_id.clone());
+            let (tool, input) = (tool.to_string(), input.clone());
+            let tool_use_id = tool_use_id.map(str::to_string);
+            async move {
+                let perm = state
+                    .store
+                    .create_permission(&task_id, &session_id, &tool, tool_use_id.as_deref(), &input)
+                    .await?;
+                let guard = DisconnectGuard {
+                    id: perm.id.clone(),
+                    state,
+                    armed: true,
+                };
+                Ok::<_, ApiError>((perm, guard))
+            }
         };
+        let (perm, mut guard) = tokio::spawn(create).await.map_err(ApiError::internal)??;
         let entry = self
             .store
             .append_transcript(
