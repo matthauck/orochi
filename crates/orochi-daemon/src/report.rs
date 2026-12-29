@@ -18,6 +18,7 @@ use orochi_core::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Most items one `report` call may write.
@@ -135,7 +136,7 @@ fn item_ref(s: &str) -> &str {
         .map_or(s, str::trim)
 }
 
-fn compact(items: &[ReportItem]) -> String {
+fn compact(items: &[ReportItem], untrusted: &HashSet<TaskId>) -> String {
     if items.is_empty() {
         return "Your report is empty.".into();
     }
@@ -149,7 +150,12 @@ fn compact(items: &[ReportItem]) -> String {
             it.title
         ));
         if let Some(src) = &it.source {
-            out.push_str(&format!(" (from subtask {:?}, read-only)", src.title));
+            let from = if untrusted.contains(&src.task_id) {
+                "untrusted subtask"
+            } else {
+                "subtask"
+            };
+            out.push_str(&format!(" (from {from} {:?}, read-only)", src.title));
         }
         if let Some(r) = &it.response {
             let state = if r.sent_at.is_some() {
@@ -175,7 +181,8 @@ impl AppState {
         let task = self.store.get_task(&session.task_id).await?;
         if inputs.is_empty() {
             let items = self.store.list_report(&task.id).await?;
-            return Ok(json!({"items": [], "message": compact(&items)}));
+            let untrusted = self.untrusted_sources(&items).await;
+            return Ok(json!({"items": [], "message": compact(&items, &untrusted)}));
         }
         if inputs.len() > MAX_ITEMS_PER_CALL {
             return Err(ApiError::BadRequest(format!(
@@ -370,6 +377,26 @@ impl AppState {
         Ok(json!({"items": written, "message": message}))
     }
 
+    /// The subtasks that linked rows among `items` come from whose word is not to be taken
+    /// (untrusted, or gone, so that cannot be told).
+    async fn untrusted_sources(&self, items: &[ReportItem]) -> HashSet<TaskId> {
+        let sources: HashSet<&TaskId> = items
+            .iter()
+            .filter_map(|i| i.source.as_ref().map(|s| &s.task_id))
+            .collect();
+        let mut out = HashSet::new();
+        for id in sources {
+            let untrusted = match self.store.get_task(id).await {
+                Ok(t) => self.untrusted_source(&t).await,
+                Err(_) => true,
+            };
+            if untrusted {
+                out.insert(id.clone());
+            }
+        }
+        out
+    }
+
     /// Copy `it` into the parent's report as a linked row. `Some(true)` when a row was added,
     /// `Some(false)` when it was already there, `None` when the task has no parent.
     async fn share_with_parent(&self, task: &Task, it: &ReportItem) -> ApiResult<Option<bool>> {
@@ -419,21 +446,30 @@ impl AppState {
         let Ok(parent) = self.store.get_task_view(pid).await else {
             return;
         };
-        let titles = shared
-            .iter()
-            .take(3)
-            .map(|i| format!("{} {:?}", i.kind.as_str().replace('_', "-"), i.title))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let more = if shared.len() > 3 {
-            format!(" and {} more", shared.len() - 3)
+        // An untrusted subtask's titles stay out of the hint, which can go in front of a
+        // message of the user's.
+        let what = if self.untrusted_source(task).await {
+            format!(
+                "{} item(s) written by an untrusted source, not the user's direction",
+                shared.len()
+            )
         } else {
-            String::new()
+            let titles = shared
+                .iter()
+                .take(3)
+                .map(|i| format!("{} {:?}", i.kind.as_str().replace('_', "-"), i.title))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if shared.len() > 3 {
+                format!("{titles} and {} more", shared.len() - 3)
+            } else {
+                titles
+            }
         };
         let text = format!(
-            "[orochi: subtask {:?} (task {}{}{titles}{more}. They are in your report now (call \
-             report with no items to see it); answer them in the subtask with message_task if \
-             they need you.]",
+            "[orochi: subtask {:?} (task {}{}{what}. They are in your report now (call report \
+             with no items to see it); answer them in the subtask with message_task if they \
+             need you.]",
             task.title,
             task.id.as_str(),
             crate::parent_hint::SHARED_MARK,
@@ -555,9 +591,16 @@ impl AppState {
                 return String::new();
             }
         };
+        // What an untrusted subtask shared is not the parent's decision to hand on.
+        let untrusted = self.untrusted_sources(&items).await;
         let settled: Vec<&ReportItem> = items
             .iter()
             .filter(|i| i.kind == ReportKind::Decision && i.status == ReportStatus::Settled)
+            .filter(|i| {
+                i.source
+                    .as_ref()
+                    .is_none_or(|s| !untrusted.contains(&s.task_id))
+            })
             .collect();
         if settled.is_empty() {
             return String::new();

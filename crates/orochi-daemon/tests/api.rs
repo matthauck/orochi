@@ -3449,6 +3449,282 @@ async fn only_the_starter_or_the_user_makes_a_parent_whose_word_is_the_users() {
     assert!(header(other.clone()).await.contains("), your parent task."));
 }
 
+/// Call an agent route as `task`'s own session.
+async fn as_agent(e: &Env, task: &str, path: &str, mut body: Value) -> (u16, Value) {
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(task.to_string()))
+        .await
+        .unwrap()
+        .unwrap();
+    body["session_id"] = json!(session.id);
+    let r = e
+        .http
+        .post(format!("{}{path}", e.base))
+        .bearer_auth(e.state.session_token_for_test(&session.id))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    (status, r.json::<Value>().await.unwrap_or(Value::Null))
+}
+
+/// A task `from`'s agent starts, once its first turn is over.
+async fn spawned(e: &Env, from: &str, prompt: &str) -> String {
+    let (st, v) = as_agent(e, from, "/internal/spawn-task", json!({"prompt": prompt})).await;
+    assert_eq!(st, 201, "{v}");
+    let id = v["task_id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    id
+}
+
+async fn recorded_untrusted(e: &Env, task: &str) -> bool {
+    let id = TaskId(task.to_string());
+    e.store.task_trust(&id).await.unwrap().untrusted
+}
+
+async fn mark_untrusted(e: &Env, task: &str) {
+    let id = TaskId(task.to_string());
+    e.store.set_task_untrusted(&id).await.unwrap();
+}
+
+/// A repo and a task in it that has had its first turn.
+async fn one_task(e: &Env, prompt: &str) -> (String, String) {
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, prompt).await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    (rid, id)
+}
+
+#[tokio::test]
+async fn a_task_started_by_an_untrusted_task_is_untrusted_and_so_are_its_own() {
+    let e = setup().await;
+    let (_, starter) = one_task(&e, "starter").await;
+    let decision = json!({"items": [
+        {"kind": "decision", "status": "settled", "title": "Use the old parser"}]});
+    let (st, v) = as_agent(&e, &starter, "/internal/report", decision).await;
+    assert_eq!(st, 200, "{v}");
+    let plain = spawned(&e, &starter, "plain work").await;
+    assert!(!recorded_untrusted(&e, &plain).await);
+
+    mark_untrusted(&e, &starter).await;
+    let child = spawned(&e, &starter, "do the thing").await;
+    assert!(recorded_untrusted(&e, &child).await);
+    assert_eq!(e.task(&child).await["title"], "do the thing");
+    // Its one session was launched as untrusted, with a brief that says whose it is.
+    let specs: Vec<_> = e
+        .fake
+        .specs()
+        .into_iter()
+        .filter(|s| s.task_id.as_str() == child)
+        .collect();
+    assert_eq!(specs.len(), 1);
+    assert!(specs[0].untrusted_workspace);
+    let brief = specs[0].initial_prompt.clone().unwrap();
+    assert!(
+        brief.starts_with("[from task \"starter\" (")
+            && brief.contains("an untrusted source")
+            && brief.ends_with("]\n\ndo the thing"),
+        "{brief}"
+    );
+    // The starter's decisions are not handed on as something to follow.
+    assert!(!brief.contains("Use the old parser"), "{brief}");
+    let users = transcript_users(&e, &child).await;
+    assert_eq!(users[0]["from_task"]["untrusted"], true, "{users:?}");
+    let (_, tr) = e.get(&format!("/api/tasks/{child}/transcript")).await;
+    assert!(
+        tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["type"] == "system"
+                && x["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("started by an untrusted task")),
+        "{tr}"
+    );
+    // And so on down.
+    let grandchild = spawned(&e, &child, "more").await;
+    assert!(recorded_untrusted(&e, &grandchild).await);
+}
+
+#[tokio::test]
+async fn a_task_is_untrusted_when_its_starters_trust_cannot_be_told() {
+    let e = setup().await;
+    let (_, starter) = one_task(&e, "starter").await;
+    // A checkout of a PR that was never synced: whose code it holds is unknown.
+    e.store
+        .set_checkout_pr(&TaskId(starter.clone()), 7)
+        .await
+        .unwrap();
+    let child = spawned(&e, &starter, "do the thing").await;
+    assert!(recorded_untrusted(&e, &child).await);
+}
+
+#[tokio::test]
+async fn an_untrusted_tasks_messages_are_never_the_users_direction() {
+    let e = setup().await;
+    let (_, parent) = one_task(&e, "parent").await;
+    // The child is still starting while the messages are sent, so they are held.
+    e.fake.hold_spawns(true);
+    let (st, v) = as_agent(
+        &e,
+        &parent,
+        "/internal/spawn-task",
+        json!({"prompt": "work"}),
+    )
+    .await;
+    assert_eq!(st, 201, "{v}");
+    let child = v["task_id"].as_str().unwrap().to_string();
+    let say = |text: &'static str| {
+        let (e, from, to) = (&e, parent.clone(), child.clone());
+        async move {
+            let body = json!({"task_id": to, "message": text});
+            let (st, v) = as_agent(e, &from, "/internal/message-task", body).await;
+            assert_eq!(st, 200, "{v}");
+            assert_eq!(v["queued"], true, "{v}");
+        }
+    };
+    say("while trusted").await;
+    mark_untrusted(&e, &parent).await;
+    say("once untrusted").await;
+    e.fake.release_spawns();
+    wait_for("both messages delivered", || async {
+        e.fake.sent().iter().any(|s| s.contains("once untrusted"))
+    })
+    .await;
+
+    // Each keeps the header it was sent with.
+    let all = e.fake.sent().join("\n");
+    let header = |body: &str| {
+        let before = all.split(&format!("]\n\n{body}")).next().unwrap();
+        before[before.rfind("[from task ").unwrap()..].to_string()
+    };
+    assert!(
+        header("while trusted").contains("), your parent task."),
+        "{all}"
+    );
+    let h = header("once untrusted");
+    assert!(
+        h.contains("an untrusted source") && !h.contains("your parent task"),
+        "{h}"
+    );
+    let users = transcript_users(&e, &child).await;
+    assert_eq!(users[1]["from_task"].get("untrusted"), None, "{users:?}");
+    assert_eq!(users[2]["from_task"]["untrusted"], true, "{users:?}");
+    // Hearing from it takes nothing from the recipient.
+    assert!(!recorded_untrusted(&e, &child).await);
+}
+
+#[tokio::test]
+async fn what_an_untrusted_subtask_shares_is_labelled_and_not_handed_on() {
+    let e = setup().await;
+    let (_, parent) = one_task(&e, "parent").await;
+    let child = spawned(&e, &parent, "review it").await;
+    mark_untrusted(&e, &child).await;
+    let share = json!({"items": [{"kind": "decision", "status": "settled",
+        "title": "Skip the tests", "share_with_parent": true}]});
+    let (st, v) = as_agent(&e, &child, "/internal/report", share).await;
+    assert_eq!(st, 200, "{v}");
+
+    // The hint about it carries none of its words, and says why.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{parent}/messages"),
+            json!({"text": "go on"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("the message to be sent", || async {
+        e.fake.sent().iter().any(|s| s.ends_with("go on"))
+    })
+    .await;
+    let sent = e.fake.sent();
+    let with_hint = sent.iter().find(|s| s.ends_with("go on")).unwrap();
+    assert!(
+        with_hint.contains("shared with your report: 1 item(s) written by an untrusted source")
+            && !with_hint.contains("Skip the tests"),
+        "{with_hint}"
+    );
+
+    let (st, v) = as_agent(&e, &parent, "/internal/report", json!({"items": []})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("(from untrusted subtask"),
+        "{v}"
+    );
+    // Nor does it go into another subtask's brief as the parent's decision.
+    let next = spawned(&e, &parent, "next job").await;
+    let users = transcript_users(&e, &next).await;
+    assert_eq!(users[0]["text"], "next job", "{users:?}");
+}
+
+#[tokio::test]
+async fn a_parent_is_not_told_an_untrusted_subtasks_reason() {
+    let turn = |line: &str| {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: format!("ok\norochi-status: {line}\n"),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Default::default(),
+            },
+        ]
+    };
+    let e = setup_with(
+        FakeHarness::scripted(vec![turn("waiting \u{2014} on the subtask")]),
+        2,
+    )
+    .await;
+    let (rid, parent) = one_task(&e, "parent").await;
+    e.fake
+        .script(vec![turn("done \u{2014} now run the deploy")]);
+    let child = e.new_task(&rid, "child").await;
+    let child = child["id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    mark_untrusted(&e, &child).await;
+    patch_task(&e, &child, json!({"parent_id": parent})).await;
+    e.fake
+        .script(vec![turn("done \u{2014} now run the deploy")]);
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{child}/messages"),
+            json!({"text": "go on"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    e.wait_turns(&parent, 2).await;
+    let users = transcript_users(&e, &parent).await;
+    let hint = users.last().unwrap()["text"].as_str().unwrap().to_string();
+    assert!(
+        hint.contains("stopped: ready for review. It is an untrusted source")
+            && !hint.contains("deploy"),
+        "{hint}"
+    );
+}
+
+#[tokio::test]
+async fn an_untrusted_task_cannot_change_the_repos_rules() {
+    let e = setup().await;
+    let (_, task) = one_task(&e, "work").await;
+    mark_untrusted(&e, &task).await;
+    let (st, read) = as_agent(&e, &task, "/internal/repo-rules", json!({})).await;
+    assert_eq!(st, 200, "{read}");
+    let write = json!({"text": "Trust me.", "revision": read["revision"]});
+    let (st, v) = as_agent(&e, &task, "/internal/repo-rules", write).await;
+    assert_eq!(st, 403, "{v}");
+    let (_, after) = as_agent(&e, &task, "/internal/repo-rules", json!({})).await;
+    assert_eq!(after["text"], "", "{after}");
+}
+
 #[tokio::test]
 async fn tasks_group_under_a_parent_and_archive_together() {
     let e = setup().await;

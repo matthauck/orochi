@@ -32,6 +32,8 @@ A shared item appears in the parent's report as a **linked row**: a read-only co
 
 Decisions also flow **down**: a task started with `spawn_task` gets its parent's settled decisions after its prompt, labelled as coming from orochi, so subtasks do not contradict the design or ask about it again.
 
+An [untrusted](../SECURITY.md#other-peoples-code) task's word is not passed on: the notice of what it shared carries no titles, its linked rows read "from untrusted subtask" to the parent's agent, its shared decisions do not go down to other subtasks, and a task it spawns gets no decisions block.
+
 ## Review context
 
 A review task orochi opens for a PR that one of its own work tasks wrote (a self-review, a rule's pre-review) gets a short block after its first message, labelled as background and not as a reason to approve. The block is assembled from local data only and says:

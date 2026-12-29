@@ -185,7 +185,7 @@ export type TranscriptEntry = EntryBase &
         /** Set when orochi wrote the message to the agent itself: shown as one quiet line. */
         notice?: Notice;
         /** Set when another task's agent sent it (`message_task`); `text` starts with a header for the agent. */
-        from_task?: { task_id: string; title: string };
+        from_task?: { task_id: string; title: string; /** The sender was untrusted: not the user's direction. */ untrusted?: boolean };
         /** Sent `at_reset`: while queued, held until this time (the usage window's reset). */
         deliver_at?: string;
       }

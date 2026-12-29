@@ -384,7 +384,11 @@ pub fn transcript_lines_with(
                         out.push(Line::from(vec![
                             Span::styled("▎ ", th.accent),
                             Span::styled(
-                                format!("↘ message from task “{}”", f.title),
+                                format!(
+                                    "↘ message from {}task “{}”",
+                                    if f.untrusted { "untrusted " } else { "" },
+                                    f.title
+                                ),
                                 th.accent.add_modifier(Modifier::BOLD),
                             ),
                         ]));
@@ -1020,12 +1024,13 @@ mod tests {
                 from_task: Some(orochi_core::FromTask {
                     task_id: "01X".into(),
                     title: "mid".into(),
+                    untrusted: false,
                 }),
                 deliver_at: None,
             },
         );
         let out = text(&transcript_lines(
-            &[msg],
+            std::slice::from_ref(&msg),
             100,
             false,
             &none(),
@@ -1034,6 +1039,22 @@ mod tests {
         assert!(out.contains("↘ message from task “mid”"), "{out}");
         assert!(out.contains("API ready"), "{out}");
         assert!(!out.contains("[from task"), "{out}");
+
+        let mut untrusted = msg;
+        if let TranscriptKind::UserMessage {
+            from_task: Some(f), ..
+        } = &mut untrusted.kind
+        {
+            f.untrusted = true;
+        }
+        let out = text(&transcript_lines(
+            &[untrusted],
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(out.contains("↘ message from untrusted task “mid”"), "{out}");
     }
 
     #[test]

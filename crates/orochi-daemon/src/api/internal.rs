@@ -240,6 +240,14 @@ pub async fn repo_rules(
     let Some(text) = req.text else {
         return Ok(Json(crate::agent_rules::rules_json(&repo).await?));
     };
+    // The rules reach every later session of the repo as the user's.
+    if s.untrusted_source(&task).await {
+        return Err(ApiError::Forbidden(
+            "this task is untrusted, so it cannot change the rules every session of the repo \
+             follows; ask the user to make the change"
+                .into(),
+        ));
+    }
     let Some(rev) = req.revision.filter(|r| !r.trim().is_empty()) else {
         return Err(ApiError::BadRequest(
             "`revision` is required: read the rules with get_repo_rules first and pass the \
