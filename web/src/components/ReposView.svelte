@@ -3,7 +3,7 @@
   import TrustNote from './TrustNote.svelte';
   import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, renameRepo, startNewTask, store, toast, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
-  import { repoRows, slotText } from '../lib/repos';
+  import { removeWithTasks, repoRows, slotText } from '../lib/repos';
   import type { Slot } from '../lib/types';
   import CloneChip from './CloneChip.svelte';
 
@@ -72,9 +72,11 @@
     queueMicrotask(() => urlInput?.focus());
   }
   // Inline confirmation of a Remove: which repo, and the daemon's reason when only archived
-  // tasks stand in the way (removing then deletes them).
+  // tasks stand in the way (removing then deletes them), which asks once more about those with
+  // the files choice already made.
   let confirming = $state<string | null>(null);
   let needsForce = $state<string | null>(null);
+  let withFiles = $state(false);
   let removing = $state(false);
   function askRemove(id: string) {
     confirming = id;
@@ -82,6 +84,7 @@
   }
   async function doRemove(id: string, delete_files: boolean) {
     removing = true;
+    withFiles = delete_files;
     const r = await removeRepo(id, { delete_files, force: needsForce !== null });
     removing = false;
     if (r.ok) confirming = null;
@@ -207,16 +210,20 @@
       {#if confirming === r.repo.id}
         <div class="confirm" role="alertdialog" aria-label="Remove {r.label}">
           {#if needsForce}
-            <span>{needsForce}. Delete them with the repo?</span>
+            <span>{removeWithTasks(r.label, r.repo.root_path, needsForce, withFiles).text}</span>
           {:else if r.openTasks > 0}
             <span>{r.openTasks} open task{r.openTasks === 1 ? '' : 's'}: archive or delete {r.openTasks === 1 ? 'it' : 'them'} first.</span>
           {:else}
             <span>Remove {r.label} from orochi? Its clone stays on disk unless you delete it.</span>
           {/if}
           <span class="grow"></span>
-          <button class="danger" disabled={removing} onclick={() => void doRemove(r.repo.id, false)}>{needsForce ? 'Delete tasks and remove' : 'Remove'}</button>
-          {#if !failed}
-            <button class="ghost danger" disabled={removing} onclick={() => void doRemove(r.repo.id, true)} title="Also delete {r.repo.root_path}">Remove and delete files</button>
+          {#if needsForce}
+            <button class="danger" disabled={removing} onclick={() => void doRemove(r.repo.id, withFiles)}>{removeWithTasks(r.label, r.repo.root_path, needsForce, withFiles).button}</button>
+          {:else}
+            <button class="danger" disabled={removing} onclick={() => void doRemove(r.repo.id, false)}>{failed ? 'Remove' : 'Remove, keep files'}</button>
+            {#if !failed}
+              <button class="ghost danger" disabled={removing} onclick={() => void doRemove(r.repo.id, true)} title="Also delete {r.repo.root_path}">Remove and delete files</button>
+            {/if}
           {/if}
           <button class="ghost" onclick={() => (confirming = null)}>Cancel</button>
         </div>

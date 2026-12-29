@@ -44,6 +44,16 @@ export function repoRows(repos: Repo[], tasks: Iterable<TaskView>, prs: Iterable
     .sort((a, b) => (a.label.toLowerCase() < b.label.toLowerCase() ? -1 : a.label.toLowerCase() > b.label.toLowerCase() ? 1 : 0));
 }
 
+/** The second question of a Remove, when archived tasks go with the repo: names the repo and all that
+ * is deleted, for the files choice already made. `reason` is the daemon's refusal (it has the count). */
+export function removeWithTasks(label: string, path: string, reason: string, deleteFiles: boolean): { text: string; button: string } {
+  const n = Number(/(\d+) archived task/.exec(reason)?.[1] ?? 0);
+  const tasks = n ? `${n} archived task${n === 1 ? '' : 's'}` : 'archived tasks';
+  return deleteFiles
+    ? { text: `Removing ${label} deletes its ${tasks} and its files in ${path}.`, button: 'Delete tasks and files' }
+    : { text: `Removing ${label} deletes its ${tasks}. Its files stay in ${path}.`, button: 'Delete tasks, keep files' };
+}
+
 /** "2 / 5 leased" (+ ", 1 dirty"); null while the slots are unknown. */
 export function slotText(slots: Slot[] | undefined): string | null {
   if (!slots) return null;
