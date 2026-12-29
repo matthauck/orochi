@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import { installCopyCode } from './lib/copycode';
   import { closeAgent, closeFind, closePane, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { editProfiles, hostApp, hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
@@ -240,6 +241,7 @@
 
   // iOS: the on-screen keyboard shrinks the visual viewport but not the layout viewport (and may scroll the page).
   // Track the visual height so the composer stays above the keyboard; --app-h falls back to 100dvh.
+  onMount(() => installCopyCode(() => toast('Could not copy to the clipboard', 'error')));
   onMount(() => {
     const stop = startSync();
     const vv = window.visualViewport;

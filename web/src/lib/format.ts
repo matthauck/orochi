@@ -1,3 +1,4 @@
+import { COPY_CODE_BUTTON } from './copycode';
 import { emojiImage, emojiImgHtml, emojify } from './emoji';
 
 export function relTime(ts: string | null | undefined, now = Date.now()): string {
@@ -188,7 +189,7 @@ function blocks(lines: string[], tight = false): string {
       flush();
       const pad = indentOf(l);
       const code = lines.slice(i + 1, fc).map((c) => c.slice(Math.min(pad, indentOf(c))));
-      out += `<pre class="code"><code>${escapeHtml(code.map((c) => c + '\n').join(''))}</code></pre>`;
+      out += `<div class="codeblock"><pre class="code"><code>${escapeHtml(code.map((c) => c + '\n').join(''))}</code></pre>${COPY_CODE_BUTTON}</div>`;
       i = fc + 1;
       continue;
     }

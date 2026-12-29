@@ -677,10 +677,11 @@
   .md :global(li) { margin: 0.2em 0; }
   .md :global(li > p) { margin: 0 0 0.4em; }
   .md :global(li > ul), .md :global(li > ol) { margin: 0.2em 0 0.4em; }
-  .md :global(li > pre.code) { margin: 0.4em 0; }
+  .md :global(li > .codeblock > pre.code) { margin: 0.4em 0; }
   .md :global(li.task) { list-style: none; margin-left: -1.2em; }
   .md :global(code) { font-family: var(--mono); font-size: 0.84em; background: var(--ctl); border: 0; padding: 0.1em 0.4em; border-radius: var(--r-sm); }
   .md :global(pre.code) { font-size: var(--fs-code); line-height: 1.5; background: var(--bg-sunk); border: 0; border-radius: var(--r-lg); padding: var(--sp-3); overflow-x: auto; margin: 0 0 0.9em; white-space: pre; max-height: none; }
+  .md :global(.copycode) { top: 6px; right: 6px; width: 32px; height: 32px; }
   .md :global(pre.code code) { background: none; border: 0; padding: 0; font-size: inherit; }
   .md :global(blockquote) { margin: 0 0 0.8em; padding: 0 var(--sp-3); border-left: 3px solid var(--border-strong); color: var(--fg-dim); }
   .md :global(a) { color: var(--accent); }
