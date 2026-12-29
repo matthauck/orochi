@@ -173,6 +173,53 @@ impl Store {
         Ok(())
     }
 
+    /// The repo's remote changed: set its URL and names. PR links of its tasks that named the
+    /// new `full_name` explicitly become links to the task's own repo; the others that are
+    /// already such links follow by themselves. `Conflict` if another repo has the URL.
+    pub async fn rename_repo(
+        &self,
+        id: &RepoId,
+        remote_url: &str,
+        name: &str,
+        full_name: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let res =
+            sqlx::query("UPDATE repos SET remote_url = ?, name = ?, full_name = ? WHERE id = ?")
+                .bind(remote_url)
+                .bind(name)
+                .bind(full_name)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await;
+        let n = match res {
+            Ok(r) => r.rows_affected(),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                return Err(StoreError::Conflict(format!(
+                    "repo {} already registered",
+                    orochi_core::redact_url_userinfo(remote_url)
+                )))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("repo {id}")));
+        }
+        for q in [
+            "UPDATE tasks SET pr_repo = NULL WHERE repo_id = ? AND pr_repo = ? COLLATE NOCASE",
+            "UPDATE task_branches SET pr_repo = NULL
+             WHERE task_id IN (SELECT id FROM tasks WHERE repo_id = ?) AND pr_repo = ? COLLATE NOCASE",
+        ] {
+            sqlx::query(q)
+                .bind(id.as_str())
+                .bind(full_name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The repo moved on disk: set its `root_path` / `bare_path` and the `path` of the given
     /// slots, all in one transaction.
     pub async fn relocate_repo(

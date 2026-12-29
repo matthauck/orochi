@@ -1,4 +1,4 @@
-use super::{parse_body, parse_body_or_empty};
+use super::{detached, parse_body, parse_body_or_empty};
 use crate::error::ApiResult;
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -90,14 +90,11 @@ pub async fn remove(
     Path(id): Path<String>,
     Query(q): Query<RemoveQuery>,
 ) -> ApiResult<StatusCode> {
-    s.remove_repo(
-        &RepoId(id),
-        crate::repos::RemoveRepo {
-            force: q.force,
-            delete_files: q.delete_files,
-        },
-    )
-    .await?;
+    let opts = crate::repos::RemoveRepo {
+        force: q.force,
+        delete_files: q.delete_files,
+    };
+    detached(async move { s.remove_repo(&RepoId(id), opts).await }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -150,17 +147,29 @@ pub async fn move_repo(
     body: Bytes,
 ) -> ApiResult<Json<orochi_core::RepoMove>> {
     let req: MoveReq = parse_body_or_empty(&body)?;
-    Ok(Json(
-        s.move_repo(
-            &RepoId(id),
-            crate::repo_move::MoveRepo {
-                path: req.path,
-                force: req.force,
-                dry_run: req.dry_run,
-            },
-        )
-        .await?,
-    ))
+    let opts = crate::repo_move::MoveRepo {
+        path: req.path,
+        force: req.force,
+        dry_run: req.dry_run,
+    };
+    let moved = detached(async move { s.move_repo(&RepoId(id), opts).await }).await?;
+    Ok(Json(moved))
+}
+
+#[derive(Deserialize)]
+struct RenameReq {
+    remote_url: String,
+}
+
+/// `POST /api/repos/:id/rename` `{"remote_url"}`: the repo's remote has a new URL.
+pub async fn rename_repo(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Repo>> {
+    let req: RenameReq = parse_body(&body)?;
+    let repo = detached(async move { s.rename_repo(&RepoId(id), &req.remote_url).await }).await?;
+    Ok(Json(repo))
 }
 
 pub async fn slots(

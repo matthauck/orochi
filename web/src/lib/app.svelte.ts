@@ -545,6 +545,7 @@ export function startSync(): () => void {
           return;
         }
       }
+      if (e.type === 'repo_removed') removedRepos.add(e.repo_id);
       const fx = applyEvent(store, e);
       if (e.type === 'transcript_appended') liveDuringFetch.get(e.entry.task_id)?.add(e.entry.seq);
       // A rewind marks turns rewound: their list is not in any event.
@@ -579,6 +580,10 @@ export async function refetchInbox() {
   } catch { /* surfaced by refetchAll / auth state */ }
 }
 
+/** Repos removed while this page is open (ids are never reused): a list requested before the removal must not bring one back. */
+const removedRepos = new Set<string>();
+const withoutRemoved = (repos: Repo[]) => repos.filter((r) => !removedRepos.has(r.id));
+
 export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms, prs, people, forge, drain, usage, who] = await Promise.all([
@@ -593,7 +598,7 @@ export async function refetchAll() {
     archivedLoaded = archivedWanted();
     // Keep the open task (e.g. an archived one while "show archived" is off) instead of letting it vanish.
     if (open) store.tasks[open.id] = open;
-    store.repos = repos;
+    store.repos = withoutRemoved(repos);
     store.inbox = inbox;
     store.permissions = Object.fromEntries(perms.map((p) => [p.id, p]));
     store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
@@ -1911,7 +1916,7 @@ export async function confirmPruneWorktrees() {
   if (!r) return;
   const n = r.repos.reduce((a, x) => a + x.slots.length, 0);
   toast(`Removed ${n} unused worktree${n === 1 ? '' : 's'}, freeing ${formatBytes(r.bytes)}`);
-  store.repos = await api.listRepos();
+  store.repos = withoutRemoved(await api.listRepos());
 }
 export const cancelPrune = () => (ui.confirmPrune = null);
 
@@ -1967,7 +1972,6 @@ function upsertRepo(repo: Repo) {
   if (i >= 0) store.repos[i] = repo;
   else store.repos.push(repo);
 }
-/** Remove a repo whose clone failed. */
 /** Unregister a repo (`DELETE /api/repos/:id`). Resolves `'needs_force'` (with the daemon's
  * message) when only archived tasks stand in the way, so the caller can ask again. */
 export async function removeRepo(
@@ -1984,9 +1988,22 @@ export async function removeRepo(
     toast(errMsg(e), 'error');
     return { ok: false };
   }
+  removedRepos.add(id);
   store.repos = store.repos.filter((x) => x.id !== id);
   toast(`Removed ${r ? repoLabel(r) : 'repo'}${opts.delete_files ? ' and deleted its files' : ''}`);
   return { ok: true };
+}
+/** Point a repo at its remote's new URL (`POST /api/repos/:id/rename`). */
+export async function renameRepo(id: string, url: string): Promise<Repo | null> {
+  try {
+    const r = await api.renameRepo(id, url);
+    upsertRepo(r);
+    toast(`Now ${repoLabel(r)}`);
+    return r;
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    return null;
+  }
 }
 /** Where `repos_layout` would put the repo (`POST /api/repos/:id/move` dry run); `null` on error. */
 export async function planRepoMove(id: string): Promise<string | null> {
@@ -2025,7 +2042,7 @@ export const openForge = () => navigate({ kind: 'forge' });
 /** Reload the repo list (the Repos page does this on open; live updates come over the socket). */
 export async function refreshRepos() {
   try {
-    store.repos = await api.listRepos();
+    store.repos = withoutRemoved(await api.listRepos());
   } catch { /* the next event or refetch catches up */ }
 }
 
@@ -2033,7 +2050,7 @@ export async function discoverRepos() {
   const r = await guard(api.discoverRepos());
   if (r) {
     toast(`Imported ${r.imported.length}, already known ${r.already_known}`);
-    store.repos = await api.listRepos();
+    store.repos = withoutRemoved(await api.listRepos());
   }
 }
 

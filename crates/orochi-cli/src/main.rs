@@ -390,6 +390,14 @@ enum RepoCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Follow a repo whose remote was renamed or moved: point it at the new git URL. Its tasks,
+    /// worktrees and directory stay (`repo move` then renames the directory to match).
+    Rename {
+        /// Repo name, owner/name or id.
+        repo: String,
+        /// The new git URL.
+        url: String,
+    },
     /// Move a repo's clone (bare repo + worktrees) to another directory under repos_root.
     /// Without a path: where the current `repos_layout` puts it (e.g. to switch to "flat").
     /// Refused while one of its sessions is at work; idle ones are stopped and resume there.
@@ -1342,6 +1350,23 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
             }
             let verb = if dry_run { "would delete" } else { "deleted" };
             println!("{verb} {} branch(es) in {repo}", list.len());
+        }
+        RepoCommand::Rename { repo, url } => {
+            let id = resolve_repo(&client, &repo).await?;
+            let v = client
+                .call(
+                    "POST",
+                    &format!("/api/repos/{id}/rename"),
+                    Some(json!({"remote_url": url})),
+                )
+                .await?;
+            println!(
+                "{} is now {} ({}); its clone stays at {}",
+                output::line(&repo),
+                output::line(&move_label(&v)),
+                output::field(&v["remote_url"], "?"),
+                output::field(&v["root_path"], "?"),
+            );
         }
         RepoCommand::Move {
             repo,

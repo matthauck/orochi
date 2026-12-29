@@ -31,6 +31,9 @@ pub struct RemoveRepo {
 /// are always published).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
+/// How long a new remote may take to answer before a rename is refused.
+const REMOTE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Placeholder `default_branch` while a repo is cloning: empty until git reports the real one.
 pub const PENDING_DEFAULT_BRANCH: &str = "";
 
@@ -472,6 +475,90 @@ impl AppState {
         }
     }
 
+    /// `POST /api/repos/:id/rename`: the repo's remote moved (renamed, transferred, another host).
+    /// Points `origin` at `remote_url` and takes the names from it; tasks, worktrees and the
+    /// clone's directory stay as they are. Refused unless the new remote answers.
+    pub async fn rename_repo(&self, id: &RepoId, remote_url: &str) -> ApiResult<Repo> {
+        let repo = self.store.get_repo(id).await?;
+        let remote_url = remote_url.trim();
+        if remote_url.is_empty() {
+            return Err(ApiError::BadRequest("remote_url must not be empty".into()));
+        }
+        if lock(&self.clones).contains_key(id) || repo.clone.is_some() {
+            return Err(ApiError::Conflict(
+                "the repo is cloning (or its clone failed); it can only be renamed once ready"
+                    .into(),
+            ));
+        }
+        // Clients see the URL without credentials: sending that back changes nothing.
+        let shown = redact_url_userinfo(remote_url);
+        if remote_url == repo.remote_url || remote_url == redact_url_userinfo(&repo.remote_url) {
+            return Ok(repo);
+        }
+        let spec = orochi_git::parse_remote_url(remote_url)?;
+        self.check_remote_not_excluded(remote_url)?;
+        let taken = |r: &Repo| r.id != *id && redact_url_userinfo(&r.remote_url) == shown;
+        if self.store.list_repos().await?.iter().any(taken) {
+            return Err(ApiError::Conflict(format!(
+                "repo {shown} already registered"
+            )));
+        }
+        if !repo.bare_path.is_dir() {
+            return Err(ApiError::Conflict(format!(
+                "the repo folder {} is missing",
+                repo.root_path.display()
+            )));
+        }
+        let check = orochi_git::check_remote(&repo.bare_path, remote_url);
+        match tokio::time::timeout(REMOTE_CHECK_TIMEOUT, check).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(ApiError::BadRequest(format!("cannot read {shown}: {e}")));
+            }
+            Err(_) => {
+                return Err(ApiError::BadRequest(format!(
+                    "cannot read {shown}: no answer in time"
+                )));
+            }
+        }
+        orochi_git::set_origin_url(&repo.bare_path, remote_url).await?;
+        if let Err(e) = self
+            .store
+            .rename_repo(id, remote_url, &spec.repo, &spec.full_name())
+            .await
+        {
+            if let Err(e) = orochi_git::set_origin_url(&repo.bare_path, &repo.remote_url).await {
+                tracing::warn!(repo = %id, error = %e, "restoring the old origin URL failed");
+            }
+            return Err(e.into());
+        }
+        let renamed = self.store.get_repo(id).await?;
+        self.publish(Event::RepoUpdated {
+            repo: renamed.clone(),
+        });
+        // Their PR links follow the repo's name.
+        let tasks = self
+            .store
+            .list_tasks(&orochi_store::TaskFilter {
+                include_done: true,
+                archived: orochi_store::ArchivedFilter::All,
+                repo_id: Some(id.clone()),
+                ..Default::default()
+            })
+            .await?;
+        for t in &tasks {
+            self.emit_task_updated_quiet(&t.id).await;
+        }
+        self.publish(Event::InboxChanged);
+        self.audit(
+            "repo_renamed",
+            Some(id.as_str()),
+            serde_json::json!({"from": redact_url_userinfo(&repo.remote_url), "to": shown}),
+        )
+        .await;
+        Ok(renamed)
+    }
+
     /// `DELETE /api/repos/:id`: unregister a repo. Refused (409) while it clones or has tasks
     /// that are not archived; archived tasks are deleted with it only with `force`. The clone
     /// on disk is kept unless `delete_files` (only inside `repos_root`); a failed clone's
@@ -530,6 +617,11 @@ impl AppState {
                 task_id: t.id.clone(),
             });
         }
+        // Before the files go: deleting a large clone takes minutes, and the repo is gone already.
+        self.publish(Event::RepoRemoved {
+            repo_id: id.clone(),
+        });
+        self.publish(Event::InboxChanged);
         let mut deleted_files = false;
         if opts.delete_files && repo.root_path.exists() {
             // Checked again here: the check above was made before the awaits since.
@@ -549,10 +641,6 @@ impl AppState {
             // Only a partial layout is ever deleted by default, and only inside its own root.
             orochi_git::cleanup_partial(&repo.root_path);
         }
-        self.publish(Event::RepoRemoved {
-            repo_id: id.clone(),
-        });
-        self.publish(Event::InboxChanged);
         self.audit(
             "repo_removed",
             Some(id.as_str()),

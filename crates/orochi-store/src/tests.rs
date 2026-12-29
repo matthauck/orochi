@@ -72,6 +72,26 @@ async fn repos_crud_and_conflict() {
     s.set_repo_pool_size(&repo.id, 5).await.unwrap();
     assert_eq!(s.get_repo(&repo.id).await.unwrap().pool_size, 5);
 
+    // rename: new URL and names; another repo's URL is refused
+    s.rename_repo(&repo.id, "git@x:n/b.git", "b", "n/b")
+        .await
+        .unwrap();
+    let got = s.get_repo(&repo.id).await.unwrap();
+    assert_eq!(
+        (got.name.as_str(), got.full_name.as_deref()),
+        ("b", Some("n/b"))
+    );
+    assert_eq!(got.remote_url, "git@x:n/b.git");
+    let mut other = dup.clone();
+    other.root_path = "/elsewhere".into();
+    other.bare_path = "/elsewhere/.bare".into();
+    s.insert_repo(&other).await.unwrap();
+    assert!(matches!(
+        s.rename_repo(&other.id, "git@x:n/b.git", "b", "n/b").await,
+        Err(StoreError::Conflict(_))
+    ));
+    s.delete_repo(&other.id).await.unwrap();
+
     // clone state: set, read back, finish, delete
     let failed = orochi_core::RepoClone {
         state: orochi_core::CloneState::Failed,

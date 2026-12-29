@@ -231,6 +231,8 @@ export interface Api {
    * `force`) when it has archived tasks, which `force` deletes with it. The clone stays on disk
    * unless `delete_files`. */
   deleteRepo(id: string, opts?: { force?: boolean; delete_files?: boolean }): Promise<void>;
+  /** Point the repo at its remote's new URL (renamed / moved); tasks and worktrees stay. */
+  renameRepo(id: string, remoteUrl: string): Promise<Repo>;
   /** Move a repo's clone under `repos_root` (`POST /api/repos/:id/move`); without `path` to
    * where `repos_layout` puts it. `dry_run` only reports the target. */
   moveRepo(id: string, opts?: { path?: string; dry_run?: boolean; force?: boolean }): Promise<RepoMove>;
@@ -577,6 +579,7 @@ export function createHttpApi(): Api {
     addRepo: (remote_url, pool_size) => req('POST', '/api/repos', { remote_url, pool_size }),
     deleteRepo: (id, opts) =>
       req('DELETE', `/api/repos/${id}${qs({ force: opts?.force ? 'true' : undefined, delete_files: opts?.delete_files ? 'true' : undefined })}`),
+    renameRepo: (id, remote_url) => req('POST', `/api/repos/${id}/rename`, { remote_url }),
     moveRepo: (id, opts = {}) => req('POST', `/api/repos/${id}/move`, opts),
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
     pruneWorktrees: (dryRun) => req('POST', `/api/worktrees/prune${qs({ dry_run: dryRun || undefined })}`, {}),

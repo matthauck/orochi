@@ -9,6 +9,7 @@ orochi daemon                             # start in the background (logs: <data
 orochi open [--print-url]                 # open the web UI with a one-time login code (a `browser@<host>` session; a printed URL works once)
 orochi session new --client <name> [--scope full|mobile]   # mint a revocable client token (last stdout line); also `session list`, `session revoke <client>|--id <id>`
 orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
+orochi repo rename <name> <git-url>       # its remote was renamed or moved: point it at the new URL, keeping its tasks and worktrees
 orochi repo move <name> [<path>]          # move its clone under repos_root (default: where repos_layout puts it)
 orochi repo move --all [--dry-run]        # after changing repos_root / repos_layout: move every repo not in its place
 orochi repo prune-branches <name> [--dry-run]   # delete local branches that are merged or fully pushed (also runs hourly)

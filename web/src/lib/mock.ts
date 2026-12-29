@@ -958,6 +958,16 @@ export function createMockApi(): Api {
       repos.splice(repos.indexOf(r), 1);
       emit({ type: 'repo_removed', repo_id: rid });
     },
+    async renameRepo(rid, url) {
+      const r = repos.find((x) => x.id === rid);
+      if (!r) throw new ApiError(404, 'not_found', 'no such repo');
+      if (repos.some((x) => x.id !== rid && x.remote_url === url)) throw new ApiError(409, 'conflict', `repo ${url} already registered`);
+      const [owner, name] = url.replace(/\.git$/, '').split(/[/:]/).slice(-2);
+      if (!owner || !name) throw new ApiError(400, 'bad_request', `invalid git URL ${url}`);
+      Object.assign(r, { remote_url: url, name, full_name: `${owner}/${name}` });
+      emit({ type: 'repo_updated', repo: { ...r } });
+      return { ...r };
+    },
     async moveRepo(rid, opts = {}) {
       const r = repos.find((x) => x.id === rid);
       if (!r) throw new ApiError(404, 'not_found', 'no such repo');
