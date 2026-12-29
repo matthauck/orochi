@@ -912,7 +912,9 @@ impl Model {
             } else {
                 "PR"
             };
-            let repo = if indent == 0 {
+            let repo = if let Some(r) = &t.task.pr_repo {
+                r.clone()
+            } else if indent == 0 {
                 t.repo_name.clone().unwrap_or_default()
             } else {
                 String::new()
@@ -1401,10 +1403,7 @@ impl Model {
                     "{} {} {}",
                     t.task.title,
                     t.task.branch.clone().unwrap_or_default(),
-                    t.task
-                        .pr_number
-                        .map(|n| format!("#{n}"))
-                        .unwrap_or_default()
+                    t.task.pr().map(|p| p.to_string()).unwrap_or_default()
                 )
             };
             for (t, hl) in fuzzy::rank(tasks, query, key) {

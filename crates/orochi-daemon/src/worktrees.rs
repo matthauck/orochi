@@ -154,7 +154,7 @@ impl AppState {
             }
             match self.store.latest_session_for_task(&task.id).await {
                 Ok(None) => {
-                    let want = task.kind == TaskKind::Review || task.pr_number.is_some();
+                    let want = task.kind == TaskKind::Review || task.own_pr().is_some();
                     let activation = self.begin_activation(&task.id);
                     let phase = self.initial_start_phase(&task.repo_id, want).await;
                     self.store.set_starting(&task.id, Some(phase));
@@ -177,7 +177,7 @@ impl AppState {
             SlotOwner::Task(t) => Some(t.id.clone()),
             SlotOwner::External(_) => None,
         };
-        let unchecked = matches!(owner, SlotOwner::Task(t) if t.pr_number.is_some());
+        let unchecked = matches!(owner, SlotOwner::Task(t) if t.own_pr().is_some());
         struct Acquiring<'a>(&'a AppState, orochi_core::RepoId);
         impl Drop for Acquiring<'_> {
             fn drop(&mut self) {
@@ -724,7 +724,7 @@ impl AppState {
                 }
             };
             let prepared = async {
-                Ok::<_, ApiError>(match task.pr_number {
+                Ok::<_, ApiError>(match task.own_pr() {
                     Some(n) => {
                         let branch = self.pick_pr_branch(&task, &repo, n).await?;
                         let checkout = self.checkout_for_pr(&task, n).await;
@@ -871,7 +871,7 @@ impl AppState {
                     }
                 },
             };
-            let prep = match (fresh, task.pr_number) {
+            let prep = match (fresh, task.own_pr()) {
                 (true, Some(n)) => {
                     let checkout = self.checkout_for_pr(task, n).await;
                     orochi_git::prepare_slot_for_pr(

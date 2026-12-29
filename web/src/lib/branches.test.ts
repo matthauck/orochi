@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { relatedRows } from './branches';
+import { relatedRows, taskPrRef } from './branches';
 import type { TaskBranch } from './types';
 
 const b = (branch: string, current: boolean, pr: Partial<NonNullable<TaskBranch['pr']>> | null, pr_number: number | null = pr?.number ?? null): TaskBranch => ({
@@ -11,6 +11,11 @@ describe('related branches', () => {
   it('hides a lone current branch', () => {
     expect(relatedRows([])).toEqual([]);
     expect(relatedRows([b('a', true, { number: 4 })])).toEqual([]);
+  });
+  it('names the repo of a PR that is not in the task\'s own', () => {
+    expect(taskPrRef({ pr_number: null })).toBeNull();
+    expect(taskPrRef({ pr_number: 7 })).toBe('#7');
+    expect(taskPrRef({ pr_number: 7, pr_repo: 'up/r' })).toBe('up/r#7');
   });
   it('lists every branch with its PR', () => {
     const rows = relatedRows([b('c', true, null), b('b', false, { number: 56, draft: true }), b('a', false, null, 55)]);

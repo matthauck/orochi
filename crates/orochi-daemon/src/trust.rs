@@ -10,7 +10,7 @@
 
 use crate::state::AppState;
 use orochi_core::transcript::SystemLevel;
-use orochi_core::{Repo, SessionId, Task, TaskId};
+use orochi_core::{Repo, SessionId, Task, TaskId, TaskPr};
 use std::sync::Arc;
 
 /// Why a task's checkout is untrusted.
@@ -96,17 +96,19 @@ impl AppState {
         self.store.get_forge_state(id).await.ok().flatten()?.me
     }
 
-    /// Where the head of PR `number` of `repo` is, as the mirror knows it. `None`: not synced.
+    /// Where the head of `pr`, linked by a task of `repo`, is, as the mirror knows it. `None`:
+    /// not synced. A head in `repo` itself is the user's own whatever repo the PR is in.
     pub(crate) async fn mirrored_head(
         &self,
         repo: &Repo,
-        number: u64,
+        pr: &TaskPr,
     ) -> Result<Option<PrHead>, orochi_store::StoreError> {
         let forge = repo
             .forge_id
             .clone()
             .or_else(|| self.forge_for_repo(repo).map(|rt| rt.cfg.id.clone()));
-        let (Some(forge), Some(full)) = (forge, repo.full_name.as_deref()) else {
+        let own = repo.full_name.as_deref();
+        let (Some(forge), Some(_)) = (forge, pr.full_repo(own)) else {
             return Ok(None);
         };
         let prs = self
@@ -118,25 +120,28 @@ impl AppState {
             .await?;
         let Some(pr) = prs
             .iter()
-            .find(|p| p.number == number && p.key().full_repo().eq_ignore_ascii_case(full))
+            .find(|p| pr.is(own, &p.key().full_repo(), p.number))
         else {
             return Ok(None);
         };
         let row = self.store.get_pr_row(&pr.key()).await?;
+        let head = row.detail["head_repo"].as_str();
+        if let (Some(h), Some(own)) = (head, own) {
+            if h.eq_ignore_ascii_case(own) {
+                return Ok(Some(PrHead::Own));
+            }
+        }
         let login = self.forge_login(&forge).await;
-        Ok(Some(pr_head(
-            &pr.key().full_repo(),
-            row.detail["head_repo"].as_str(),
-            login.as_deref(),
-        )))
+        Ok(Some(pr_head(&pr.key().full_repo(), head, login.as_deref())))
     }
 
-    /// Judge PR `number` for `task`. `checked_out`: the task's checkout was made from its head,
+    /// Judge `pr` for `task`. `checked_out`: the task's checkout was made from its head,
     /// so not knowing where that is means untrusted.
-    async fn judge_pr(&self, task: &Task, number: u64, checked_out: bool) -> Option<Untrusted> {
+    async fn judge_pr(&self, task: &Task, pr: &TaskPr, checked_out: bool) -> Option<Untrusted> {
+        let number = pr.number;
         let unknown = |why| Untrusted::Unknown { pr: number, why };
         let head = match self.store.get_repo(&task.repo_id).await {
-            Ok(repo) => self.mirrored_head(&repo, number).await,
+            Ok(repo) => self.mirrored_head(&repo, pr).await,
             Err(e) => Err(e),
         };
         let found = match head {
@@ -180,16 +185,17 @@ impl AppState {
         };
         // The stored task may be newer than the caller's (a PR linked since).
         let linked = match self.store.get_task(&task.id).await {
-            Ok(t) => t.pr_number,
-            Err(_) => task.pr_number,
+            Ok(t) => t.pr(),
+            Err(_) => task.pr(),
         };
-        if let Some(n) = record.checkout_pr {
-            if let Some(why) = self.judge_pr(task, n, true).await {
+        let checkout = record.checkout_pr.map(TaskPr::from);
+        if let Some(pr) = &checkout {
+            if let Some(why) = self.judge_pr(task, pr, true).await {
                 return Some(why);
             }
         }
-        if let Some(n) = linked.filter(|n| Some(*n) != record.checkout_pr) {
-            if let Some(why) = self.judge_pr(task, n, false).await {
+        if let Some(pr) = linked.filter(|l| Some(l) != checkout.as_ref()) {
+            if let Some(why) = self.judge_pr(task, &pr, false).await {
                 return Some(why);
             }
         }
@@ -237,7 +243,8 @@ impl AppState {
             tracing::warn!(task = %task.id, error = %e, "recording the checked out PR failed");
             return orochi_git::Checkout::Untrusted;
         }
-        if self.untrusted(task).await.is_some() || self.judge_pr(task, number, true).await.is_some()
+        if self.untrusted(task).await.is_some()
+            || self.judge_pr(task, &number.into(), true).await.is_some()
         {
             orochi_git::Checkout::Untrusted
         } else {

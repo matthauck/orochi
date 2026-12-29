@@ -2,6 +2,7 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
+  import { taskPrRef } from '../lib/branches';
   import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, openAgent, prLabel, reportFor, setTab, store, terminalAllowed, toast, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
@@ -239,7 +240,7 @@
           <span>{task.repo_name}</span>
           {#if task.branch}<span class="branch"><span class="mono" title={task.branch}>{task.branch}</span><button type="button" class="copy" class:copied={copiedBranch === task.branch} onclick={() => copyBranch(task.branch!)} title={copiedBranch === task.branch ? 'Copied' : 'Copy branch name'} aria-label={copiedBranch === task.branch ? 'Branch name copied' : 'Copy branch name'}>{#if copiedBranch === task.branch}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{:else}<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" /></svg>{/if}</button></span>{/if}
           {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
-          {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
+          {#if !linkedPr && task.pr_number}<span>PR {taskPrRef(task)}</span>{/if}
           {#if eff}
             <span class="settings" role="group" aria-label="Task settings (apply from the next turn)">
               {#each chipFields as f}

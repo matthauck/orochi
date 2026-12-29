@@ -757,8 +757,8 @@ fn task_header(
     }
     if let Some(p) = m.pr_for_task(t.task.id.as_str()) {
         meta.push(format!("PR {}#{}", p.pr.repo, p.pr.number));
-    } else if let Some(n) = t.task.pr_number {
-        meta.push(format!("PR #{n}"));
+    } else if let Some(p) = t.task.pr() {
+        meta.push(format!("PR {p}"));
     }
     meta.push(format!(
         "{} turn{}",

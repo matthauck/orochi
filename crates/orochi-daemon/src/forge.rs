@@ -514,15 +514,25 @@ impl ViewCtx {
             &pr.repo,
         );
         let at = now();
-        let task_ids: Vec<TaskId> = match &repo_id {
-            Some(rid) => self
-                .tasks
+        let full = pr.key().full_repo();
+        let on_forge = |id: &RepoId| {
+            self.repos
                 .iter()
-                .filter(|t| t.pr_number == Some(pr.number) && &t.repo_id == rid)
-                .map(|t| t.id.clone())
-                .collect(),
-            None => vec![],
+                .find(|r| r.id == *id)
+                .is_some_and(|r| r.forge_id.as_ref().is_none_or(|f| *f == pr.forge))
         };
+        let task_ids: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.pr_number == Some(pr.number)
+                    && match &t.pr_repo {
+                        None => repo_id.as_ref() == Some(&t.repo_id),
+                        Some(r) => r.eq_ignore_ascii_case(&full) && on_forge(&t.repo_id),
+                    }
+            })
+            .map(|t| t.id.clone())
+            .collect();
         let signals = crate::pr_signals::compute_signals(
             &pr,
             self.details.get(&pr.key()),
@@ -961,7 +971,9 @@ impl AppState {
     /// Fetch one PR now through the poller, also one it has not seen (no full poll): a PR we
     /// know exists, like the one an agent just created, before any search lists it.
     pub(crate) async fn fetch_pr_now(self: &Arc<Self>, forge_id: &str, pr: orochi_forge::PrRef) {
-        self.refresh_one(forge_id, pr, true).await
+        // Boxed (as is the work under it): the futures are large, and callers nest this deep
+        // enough to come near a debug build's 2 MiB stack.
+        Box::pin(self.refresh_one(forge_id, pr, true)).await
     }
 
     /// The configured forge serving `repo`: the one whose host is the remote's, else the only
@@ -1029,7 +1041,7 @@ impl AppState {
         c.rate = res.rate_limit.clone().or(c.rate.take());
         let me = c.me.clone();
         let announce = !c.startup_sync;
-        if let Err(e) = self.apply_poll(&rt, &me, res, false, announce).await {
+        if let Err(e) = Box::pin(self.apply_poll(&rt, &me, res, false, announce)).await {
             tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh: apply failed");
             return;
         }
@@ -1492,7 +1504,7 @@ impl AppState {
                 .await;
             }
             if role == PrRole::Author && pr.state == PrState::Open {
-                self.link_branch_tasks(&pr).await;
+                Box::pin(self.link_branch_tasks(&pr)).await;
             }
             let time_snoozed = prev
                 .as_ref()
@@ -1695,9 +1707,42 @@ impl AppState {
         Ok(prs.into_iter().map(|p| ctx.view(p)).collect())
     }
 
-    /// Tasks (any state, best first) in the PR's repo that work on its head branch: not
-    /// archived before archived, open before done, newest first. Review/triage tasks excluded.
+    /// Tasks (any state, best first) that work on the PR's head branch: those in the PR's repo
+    /// (`base`, when registered), then those in the registered fork it was opened from.
     pub(crate) async fn branch_tasks(
+        &self,
+        pr: &PullRequest,
+        base: Option<&orochi_core::RepoId>,
+    ) -> ApiResult<Vec<orochi_core::Task>> {
+        let mut out = match base {
+            Some(id) => self.branch_tasks_in(pr, id).await?,
+            None => vec![],
+        };
+        if let Some(id) = self.head_repo_id(pr).await.filter(|id| Some(id) != base) {
+            out.extend(self.branch_tasks_in(pr, &id).await?);
+        }
+        Ok(out)
+    }
+
+    /// The registered repo the PR's head branch is in.
+    async fn head_repo_id(&self, pr: &PullRequest) -> Option<orochi_core::RepoId> {
+        let row = self.store.get_pr_row(&pr.key()).await.ok()?;
+        let (owner, name) = row.detail["head_repo"].as_str()?.split_once('/')?;
+        let host = self.forge_runtime(&pr.forge).map(|rt| rt.cfg.host.clone());
+        let repos: Vec<Repo> = self
+            .store
+            .list_repos()
+            .await
+            .ok()?
+            .into_iter()
+            .filter(|r| r.forge_id.as_ref().is_none_or(|f| *f == pr.forge))
+            .collect();
+        repo_for(&repos, host.as_deref(), owner, name)
+    }
+
+    /// [`Self::branch_tasks`] in one repo: not archived before archived, open before done, newest
+    /// first. Review/triage tasks excluded.
+    async fn branch_tasks_in(
         &self,
         pr: &PullRequest,
         repo_id: &orochi_core::RepoId,
@@ -1713,27 +1758,31 @@ impl AppState {
                 ..Default::default()
             })
             .await?;
+        let repo = self.store.get_repo(repo_id).await?;
+        let own = repo.full_name.as_deref();
+        let full = pr.key().full_repo();
+        let links = |t: &orochi_core::Task| t.pr().map(|l| l.is(own, &full, pr.number));
         let is_work = |t: &orochi_core::Task| {
             !matches!(
                 t.kind,
                 orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage
-            ) && t.pr_number.is_none_or(|n| n == pr.number)
+            ) && links(t) != Some(false)
         };
-        // A fork chooses its branch name: the name alone does not make its PR a task's.
-        let named = match self.store.get_repo(repo_id).await {
-            Ok(repo) => {
-                let branch = format!("refs/heads/{}", pr.head_ref);
-                self.may_link_by_name(&repo, pr.number, &pr.head_sha, Some(&branch))
-                    .await
-            }
-            Err(_) => false,
+        // A fork chooses its branch name: the name alone does not make its PR a task's. A PR of
+        // another repo is here because its head branch is in this one.
+        let named = if own.is_some_and(|o| o.eq_ignore_ascii_case(&full)) {
+            let branch = format!("refs/heads/{}", pr.head_ref);
+            self.may_link_by_name(&repo, pr.number, &pr.head_sha, Some(&branch))
+                .await
+        } else {
+            true
         };
         let mut tasks: Vec<_> = all
             .iter()
             .filter(|t| {
                 is_work(t)
                     && t.branch.as_deref() == Some(pr.head_ref.as_str())
-                    && (named || t.pr_number == Some(pr.number))
+                    && (named || links(t) == Some(true))
             })
             .cloned()
             .collect();
@@ -1832,28 +1881,27 @@ impl AppState {
         if !view.task_ids.is_empty() {
             return true;
         }
-        let Some(repo_id) = view.repo_id else {
-            return false;
-        };
         // A PR some task checked out: whose code that was is judged from it.
-        if self
-            .store
-            .pr_is_a_checkout(&repo_id, pr.number)
-            .await
-            .unwrap_or(true)
-        {
-            return true;
+        if let Some(repo_id) = &view.repo_id {
+            if self
+                .store
+                .pr_is_a_checkout(repo_id, pr.number)
+                .await
+                .unwrap_or(true)
+            {
+                return true;
+            }
         }
         // A PR some task worked on before switching to another branch.
         if self
             .store
-            .pr_touched_by_task(&repo_id, pr.number)
+            .pr_touched_by_task(&pr.key())
             .await
             .unwrap_or(true)
         {
             return true;
         }
-        match self.branch_tasks(pr, &repo_id).await {
+        match self.branch_tasks(pr, view.repo_id.as_ref()).await {
             Ok(t) => !t.is_empty(),
             Err(_) => true,
         }
@@ -1863,20 +1911,23 @@ impl AppState {
         let Ok(view) = self.pr_view(pr.clone()).await else {
             return;
         };
-        let Some(repo_id) = view.repo_id else { return };
-        let Ok(tasks) = self.branch_tasks(pr, &repo_id).await else {
+        let Ok(tasks) = self.branch_tasks(pr, view.repo_id.as_ref()).await else {
             return;
         };
         for t in tasks.into_iter().filter(|t| t.pr_number.is_none()) {
+            let Ok(repo) = self.store.get_repo(&t.repo_id).await else {
+                continue;
+            };
+            let link = crate::branches::link_to(&repo, pr);
             let patch = orochi_store::TaskPatch {
-                pr_number: Some(Some(pr.number)),
+                pr: Some(Some(link.clone())),
                 ..Default::default()
             };
             match self.store.update_task(&t.id, &patch).await {
                 Ok(_) => {
                     if let Err(e) = self
                         .store
-                        .record_task_branch(&t.id, &pr.head_ref, Some(pr.number), &now())
+                        .record_task_branch(&t.id, &pr.head_ref, Some(&link), &now())
                         .await
                     {
                         tracing::warn!(task = %t.id, error = %e, "recording the task branch failed");
@@ -1981,7 +2032,7 @@ impl AppState {
             .list_tasks(&orochi_store::TaskFilter::default())
             .await?
             .into_iter()
-            .find(|t| t.pr_number == Some(key.number) && t.repo_id == repo_id && t.kind == kind);
+            .find(|t| view.task_ids.contains(&t.id) && t.kind == kind);
         if let Some(t) = existing {
             return Err(ApiError::Conflict(format!(
                 "task {} is already open for {key}",

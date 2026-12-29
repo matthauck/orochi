@@ -362,9 +362,9 @@ impl AppState {
             return Ok(Some((t, false)));
         }
         if !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
-            if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(key).await) {
+            if let Ok(row) = self.store.get_pr(key).await {
                 let open = self
-                    .branch_tasks(&row, rid)
+                    .branch_tasks(&row, view.repo_id.as_ref())
                     .await?
                     .into_iter()
                     .find(|t| t.done_at.is_none() && t.archived_at.is_none());
@@ -626,8 +626,14 @@ impl AppState {
                 if let Some((t, from_branch)) = self.find_wake_target(&n.key, *kind).await? {
                     if from_branch {
                         if t.pr_number.is_none() {
+                            let repo = self.store.get_repo(&t.repo_id).await?;
+                            let link = orochi_core::TaskPr::new(
+                                repo.full_name.as_deref(),
+                                &n.key.full_repo(),
+                                n.key.number,
+                            );
                             let patch = orochi_store::TaskPatch {
-                                pr_number: Some(Some(n.key.number)),
+                                pr: Some(Some(link)),
                                 ..Default::default()
                             };
                             self.store.update_task(&t.id, &patch).await?;
@@ -745,7 +751,7 @@ impl AppState {
             return Some("worktree not moved (agent busy)".into());
         }
         let slot = self.store.slot_for_task(&t.id).await.ok().flatten()?;
-        let (branch, number) = (t.branch.clone()?, t.pr_number?);
+        let (branch, number) = (t.branch.clone()?, t.own_pr()?);
         let repo = self.store.get_repo(&t.repo_id).await.ok()?;
         let session = self
             .store

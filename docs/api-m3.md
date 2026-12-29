@@ -40,7 +40,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "team_review_requests" | "watching" | null
   "unseen": true,                       // last_seen is null or older than last_activity
   "snoozed": false,                     // snooze currently active
-  "task_ids": ["01J..."]                // tasks linked to this PR (tasks.pr_number + repo), done and archived ones included
+  "task_ids": ["01J..."]                // tasks linked to this PR (tasks.pr_number + pr_repo, else the task's repo), done and archived ones included
 }
 
 // PrDetailView = PrView fields plus:
@@ -163,7 +163,7 @@ Only `open` PRs. `snoozed` PRs/tasks are excluded. The inbox holds `my_prs` item
 
 **Teams.** Once at connect and then at most hourly the daemon asks the forge for my teams (GitHub `GET /user/teams`, paginated; org + slug) and, for each team, its members (`GET /orgs/{org}/teams/{slug}/members`, paginated). It keeps the team list and, per team, the lowercased logins of its members (excluding me) in the store (`forge_teams`; an older stored shape without per-team members is read as "no members" until the next refresh rewrites it). A team with more than 200 members, or whose members cannot be read, has no members recorded (an org-wide team would make everyone a teammate), so its PRs are never "from teammates". `requested_teams` holds bare slugs (the PR's `owner` is the org; an `org/slug` entry is accepted too), matched case-insensitively against my teams of that org. A PR is a team request when at least one requested team is mine; `teams` lists those; `from_teammate` is true when the PR author is a member of one of the requested teams that I am also in (the teams `teams` lists) - sharing some other team with me does not count. If the memberships cannot be fetched (e.g. the token lacks `read:org`) the daemon logs it once and falls back: every requested team counts as mine and nobody is a teammate, so every team request lands in "Team requests". A previously fetched list is kept across failures. `PrView.group` applies the same rule. Team requests push a notification only if `[notifications.kinds] team_review_requested` is on (default off); that notification fires when a team request on a PR first becomes mine.
 
-**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `my_prs`, `review_requests` and `team_review_requests` PR items (the folded task item gets the PR item's reason, e.g. `ci_failed` or `review_requested`):
+**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its `pr_repo` (else its repo's `full_name`) equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `my_prs`, `review_requests` and `team_review_requests` PR items (the folded task item gets the PR item's reason, e.g. `ci_failed` or `review_requested`):
 
 - No linked task: unchanged (`task_id: null`).
 - Linked task, but the task has no inbox item of its own: the PR row stays, with `task_id` set to the task (clients open the task, not the PR).

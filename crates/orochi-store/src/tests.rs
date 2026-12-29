@@ -208,7 +208,7 @@ async fn task_create_patch_list() {
                 branch: Some(Some("me/fix".into())),
                 base_commit: Some(Some("abc123".into())),
                 seen_turn: Some(Some(2)),
-                pr_number: Some(Some(42)),
+                pr: Some(Some(42.into())),
                 ..Default::default()
             },
         )
@@ -1649,7 +1649,7 @@ async fn shipped_roundtrips_and_clears_with_status() {
     s.update_task(
         &t.id,
         &TaskPatch {
-            pr_number: Some(Some(7)),
+            pr: Some(Some(7.into())),
             ..Default::default()
         },
     )
@@ -1885,13 +1885,51 @@ async fn subwork_state_is_saved_loaded_and_deleted_with_the_task() {
 }
 
 #[tokio::test]
+async fn a_pr_in_another_repo_is_linked_by_that_repo() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    let own = repo.full_name.clone().unwrap();
+    let link = |pr| TaskPatch {
+        pr: Some(pr),
+        ..Default::default()
+    };
+    let up = TaskPr::new(Some(&own), "up/Stream", 7);
+    let v = s.update_task(&t.id, &link(Some(up.clone()))).await.unwrap();
+    assert_eq!((v.pr(), v.own_pr()), (Some(up.clone()), None));
+    let (owner, name) = own.split_once('/').unwrap();
+    let own_key = PrKey::new("github", owner, name, 7);
+    let up_key = PrKey::new("github", "up", "stream", 7);
+    assert_eq!(s.task_for_pr(&up_key).await.unwrap(), Some(t.id.clone()));
+    assert_eq!(s.task_for_pr(&own_key).await.unwrap(), None);
+    s.record_task_branch(&t.id, "a", Some(&up), &now())
+        .await
+        .unwrap();
+    s.record_task_branch(&t.id, "a", None, &now())
+        .await
+        .unwrap();
+    assert_eq!(s.task_branches(&t.id).await.unwrap()[0].pr(), Some(up));
+    assert!(s.pr_touched_by_task(&up_key).await.unwrap());
+    assert!(!s.pr_touched_by_task(&own_key).await.unwrap());
+
+    // An unrelated update keeps the repo; a link to a PR of the task's own repo clears it.
+    let v = s.update_task(&t.id, &TaskPatch::default()).await.unwrap();
+    assert_eq!(v.pr_repo.as_deref(), Some("up/Stream"));
+    let mine = TaskPr::new(Some(&own), &own.to_uppercase(), 7);
+    let v = s.update_task(&t.id, &link(Some(mine))).await.unwrap();
+    assert_eq!((v.pr_repo.as_deref(), v.own_pr()), (None, Some(7)));
+    assert_eq!(s.task_for_pr(&own_key).await.unwrap(), Some(t.id.clone()));
+    let v = s.update_task(&t.id, &link(None)).await.unwrap();
+    assert_eq!(v.pr(), None);
+}
+
+#[tokio::test]
 async fn task_branches_upsert_keep_the_pr_and_sort_newest_first() {
     let (s, repo) = setup().await;
     let t = mk_task(&s, &repo, "t").await;
     let t0 = now();
     let t1 = t0 + chrono::Duration::seconds(5);
     let t2 = t0 + chrono::Duration::seconds(9);
-    s.record_task_branch(&t.id, "a", Some(4), &t0)
+    s.record_task_branch(&t.id, "a", Some(&4.into()), &t0)
         .await
         .unwrap();
     s.record_task_branch(&t.id, "b", None, &t1).await.unwrap();
@@ -1902,8 +1940,11 @@ async fn task_branches_upsert_keep_the_pr_and_sort_newest_first() {
     assert_eq!((v[0].branch.as_str(), v[0].pr_number), ("a", Some(4)));
     assert_eq!((v[0].first_seen, v[0].last_seen), (t0, t2));
     assert_eq!((v[1].branch.as_str(), v[1].pr_number), ("b", None));
-    assert!(s.pr_touched_by_task(&repo.id, 4).await.unwrap());
-    assert!(!s.pr_touched_by_task(&repo.id, 5).await.unwrap());
+    let full = repo.full_name.clone().unwrap();
+    let (owner, name) = full.split_once('/').unwrap();
+    let touched = |n| PrKey::new("github", owner, name, n);
+    assert!(s.pr_touched_by_task(&touched(4)).await.unwrap());
+    assert!(!s.pr_touched_by_task(&touched(5)).await.unwrap());
     s.delete_task_rows(&t.id).await.unwrap();
     assert!(s.task_branches(&t.id).await.unwrap().is_empty());
 }

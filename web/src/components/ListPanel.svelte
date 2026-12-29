@@ -307,7 +307,7 @@
       const teams = ib?.teams?.length ? ` · ${ib.teams.map((x) => `team/${x}`).join(' ')}` : '';
       return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}${teams}`;
     }
-    if (t && t.pr_number) return [`${t.kind === 'review' ? 'review of' : 'PR'} ${t.repo_name}#${t.pr_number}`, t.branch].filter(Boolean).join(' · ');
+    if (t && t.pr_number) return [`${t.kind === 'review' ? 'review of' : 'PR'} ${t.pr_repo ?? t.repo_name}#${t.pr_number}`, t.branch].filter(Boolean).join(' · ');
     if (t) return [t.repo_name, t.branch].filter(Boolean).join(' · ');
     return '';
   }

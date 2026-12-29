@@ -5851,7 +5851,7 @@ async fn a_finished_review_waits_for_my_verdict() {
         .update_task(
             &TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(3)),
+                pr: Some(Some(3.into())),
                 ..Default::default()
             },
         )
@@ -5909,7 +5909,7 @@ async fn ci_status_needs_a_live_session_with_a_pr() {
         .update_task(
             &TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(7)),
+                pr: Some(Some(7.into())),
                 ..Default::default()
             },
         )
@@ -6530,7 +6530,7 @@ async fn diff_base_is_the_prs_base_branch() {
         .update_task(
             &orochi_core::TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(9)),
+                pr: Some(Some(9.into())),
                 ..Default::default()
             },
         )
@@ -7312,7 +7312,7 @@ async fn done_turn_status_follows_the_slot() {
         .update_task(
             &orochi_core::TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(7)),
+                pr: Some(Some(7.into())),
                 ..Default::default()
             },
         )

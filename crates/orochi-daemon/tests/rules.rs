@@ -865,6 +865,62 @@ async fn ci_that_finished_during_a_turn_ending_waiting_still_wakes_it_once() {
     assert_eq!(t["status"], "in_review", "{t}");
 }
 
+/// CI of a PR in the upstream repo of the task's fork finishes: the waiting task is woken.
+#[tokio::test]
+async fn ci_finishing_on_an_upstream_pr_wakes_the_task_in_the_fork() {
+    use orochi_forge::ChecksConclusion;
+    let cmds = PrCommandsConfig {
+        debounce_secs: 0,
+        ..slash_cmds()
+    };
+    let e = setup_with("", cmds).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let task_id: orochi_core::TaskId = tid.as_str().into();
+    let patch = orochi_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    e.state.store.update_task(&task_id, &patch).await.unwrap();
+    let key = PrRef::new("upstream", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.head_repo = Some("origin/proj".into());
+    pr.head_ref = "branch-1".into();
+    pr.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(pr);
+    wait_for("the PR linked", || async {
+        e.poll().await;
+        e.get(&format!("/api/tasks/{tid}")).await.1["pr_repo"] == "upstream/proj"
+    })
+    .await;
+    e.state
+        .store
+        .set_agent_status(
+            &task_id,
+            Some((orochi_core::AgentStatus::Waiting, Some("CI running"))),
+        )
+        .await
+        .unwrap();
+    e.forge.update_pr(&key, |d| {
+        d.checks.conclusion = ChecksConclusion::Failure;
+        d.updated_at = Utc::now() + chrono::Duration::seconds(1);
+    });
+    e.poll().await;
+    wait_for("the CI wake", || async {
+        user_messages(&e, &tid)
+            .await
+            .iter()
+            .any(|m| m.starts_with("CI finished on this PR: ") && m.contains("upstream/proj"))
+    })
+    .await;
+}
+
 /// A merge conflict on my PR goes to the PR's work session as a message, not to me as a desktop
 /// notification ("Your PR needs you").
 #[tokio::test]
@@ -1856,7 +1912,7 @@ async fn a_fork_of_an_untrusted_task_is_untrusted() {
     let fid = f["task"]["id"].as_str().unwrap().to_string();
     // However the fork has lost its PR.
     let patch = orochi_store::TaskPatch {
-        pr_number: Some(None),
+        pr: Some(None),
         ..Default::default()
     };
     e.state

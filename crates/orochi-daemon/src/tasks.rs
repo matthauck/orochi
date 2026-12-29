@@ -187,7 +187,7 @@ impl AppState {
         // Review and PR tasks check out a PR head, so they need a slot of their own now; others
         // start at the clone root (no worktree until the agent enters one) unless a worktree
         // was asked for.
-        let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
+        let want_slot = req.worktree || task.kind == TaskKind::Review || task.own_pr().is_some();
         let phase = self.initial_start_phase(&task.repo_id, want_slot).await;
         self.store.set_starting(&task.id, Some(phase));
         // The first transcript entry is the first message (`first_prompt`). A blank task starts
@@ -489,7 +489,7 @@ impl AppState {
             Default::default()
         });
         // Fetching a PR head into a big repo can take minutes; say so rather than sit silent.
-        let what = match task.pr_number {
+        let what = match task.own_pr() {
             Some(n) => format!("fetching PR #{n} into a worktree"),
             None => "preparing a worktree".to_string(),
         };
@@ -502,7 +502,7 @@ impl AppState {
             .await;
         let began = std::time::Instant::now();
         tracing::info!(task = %task.id, slot = %slot.name, pr = ?task.pr_number, "activate: preparing worktree");
-        let prep = match task.pr_number {
+        let prep = match task.own_pr() {
             Some(n) => {
                 let branch = self.pick_pr_branch(task, &repo, n).await?;
                 if let Some(other) = orochi_git::branch_in_other_worktree(&slot.path, &branch)

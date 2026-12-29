@@ -8,7 +8,7 @@ use orochi_core::{
 use sqlx::Row;
 use std::collections::HashSet;
 
-/// A live task linked to a PR: `tasks.pr_number` + the task's repo (`owner/name`).
+/// A live task linked to a PR: `tasks.pr_number` + `tasks.pr_repo`, else the task's repo (`owner/name`).
 struct PrTaskLink {
     full_name: String,
     forge_id: Option<String>,
@@ -75,9 +75,9 @@ impl Store {
     /// forge poll.
     async fn pr_task_links(&self) -> Result<Vec<PrTaskLink>> {
         let rows = sqlx::query(
-            "SELECT t.id, t.pr_number, r.full_name, r.forge_id FROM tasks t JOIN repos r ON r.id = t.repo_id
+            "SELECT t.id, t.pr_number, COALESCE(t.pr_repo, r.full_name) AS full_name, r.forge_id FROM tasks t JOIN repos r ON r.id = t.repo_id
              WHERE t.done_at IS NULL AND t.archived_at IS NULL
-               AND t.pr_number IS NOT NULL AND r.full_name IS NOT NULL
+               AND t.pr_number IS NOT NULL AND COALESCE(t.pr_repo, r.full_name) IS NOT NULL
              ORDER BY t.updated_at DESC, t.id DESC",
         )
         .fetch_all(&self.pool)
@@ -127,7 +127,7 @@ impl Store {
             .collect())
     }
 
-    /// The non-archived, non-done task linked to a PR (task repo `owner/name` and
+    /// The non-archived, non-done task linked to a PR (`pr_repo`, else the task repo's `owner/name`, and
     /// `pr_number` match; a repo with a `forge_id` must match the PR's forge). With several, the
     /// most recently updated one.
     pub async fn task_for_pr(&self, key: &PrKey) -> Result<Option<TaskId>> {
