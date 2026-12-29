@@ -172,6 +172,7 @@ impl AppState {
     /// Lease a free slot of `repo` to `owner`, creating a new `wt/NN` when every one is taken.
     /// A dirty slot is left alone (never reset, never waited for): the pool just grows.
     pub(crate) async fn acquire_slot(&self, repo: &Repo, owner: SlotOwner<'_>) -> ApiResult<Slot> {
+        require_clone(repo)?;
         let note_for = match owner {
             SlotOwner::Task(t) => Some(t.id.clone()),
             SlotOwner::External(_) => None,
@@ -219,8 +220,14 @@ impl AppState {
                 SlotOwner::External(o) => self.store.lease_free_slot_external(&repo.id, o).await?,
             };
             let Some(slot) = leased else { break };
-            if self.forget_if_gone(repo, &slot).await {
-                continue;
+            match self.forget_if_gone(repo, &slot).await {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(e) => {
+                    // The clone went away just now: the slot stays, free as it was.
+                    self.store.release_slot(&slot.id, true).await?;
+                    return Err(e);
+                }
             }
             self.install_clone_hooks(repo, &slot.path);
             return Ok(slot);
@@ -304,6 +311,10 @@ impl AppState {
         let _g = self.queue_lock.lock().await;
         if lock(&self.acquiring).get(&repo.id).is_some_and(|n| *n > 0) {
             // A task is waiting for a slot of this repo: leave the free ones for it.
+            return Vec::new();
+        }
+        if !orochi_git::bare_present(&repo.bare_path) {
+            // The clone is not there: its slots are still in it when it comes back.
             return Vec::new();
         }
         let slots = match self.store.list_slots(&repo.id).await {
@@ -393,7 +404,7 @@ impl AppState {
     pub async fn prune_worktrees(&self, dry_run: bool) -> ApiResult<WorktreePrune> {
         let mut repos = Vec::new();
         for repo in self.store.list_repos().await? {
-            if repo.clone.is_some() {
+            if repo.clone.is_some() || !orochi_git::bare_present(&repo.bare_path) {
                 continue;
             }
             let wt = repo.root_path.join("wt");
@@ -477,6 +488,7 @@ impl AppState {
 
     /// Absolute path of the repo's shared main checkout, creating it if needed.
     pub(crate) async fn ensure_main_checkout(&self, repo: &Repo) -> ApiResult<PathBuf> {
+        require_clone(repo)?;
         let _g = self.main_lock.lock().await;
         let path = orochi_git::ensure_main(
             &repo.bare_path,
@@ -544,6 +556,7 @@ impl AppState {
     /// reset (a note says so).
     async fn activate_main(self: &Arc<Self>, task: &Task, session: &Session) -> ApiResult<()> {
         let repo = self.store.get_repo(&task.repo_id).await?;
+        require_clone(&repo)?;
         {
             let _g = self.main_lock.lock().await;
             let wt = repo.root_path.join("wt");
@@ -802,13 +815,15 @@ impl AppState {
     /// Give an unarchived task that worked in a worktree before (it has a branch but its slot
     /// went back to the pool) a slot on that branch again, so the agent continues where it
     /// left off. The branch survives a release (the slot is only detached); if it is gone the
-    /// latest snapshot ref restores it, and failing that the task gets a fresh branch. Returns
-    /// the slot and a note for the transcript.
+    /// latest snapshot ref restores it, and failing that the task gets a fresh branch. A pool
+    /// worktree that has the branch checked out and that nobody holds is taken back as it is.
+    /// Returns the slot and a note for the transcript.
     pub(crate) async fn reattach_task_worktree(
         self: &Arc<Self>,
         task: &Task,
     ) -> ApiResult<(Slot, String)> {
         let repo = self.store.get_repo(&task.repo_id).await?;
+        require_clone(&repo)?;
         let cfg = orochi_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         let old = task.branch.clone().unwrap_or_default();
         let mut branch = old.clone();
@@ -839,12 +854,22 @@ impl AppState {
         }
         let mut last_err = None;
         for _ in 0..3u32 {
-            let slot = match self.acquire_slot(&repo, SlotOwner::Task(task)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    last_err = Some(e);
-                    continue;
-                }
+            // Git allows a branch in one worktree only, so no other slot could get it.
+            let adopted = if fresh {
+                None
+            } else {
+                self.adopt_worktree_on(&repo, task, &branch).await?
+            };
+            let was_adopted = adopted.is_some();
+            let slot = match adopted {
+                Some(s) => s,
+                None => match self.acquire_slot(&repo, SlotOwner::Task(task)).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        last_err = Some(e);
+                        continue;
+                    }
+                },
             };
             let prep = match (fresh, task.pr_number) {
                 (true, Some(n)) => {
@@ -875,6 +900,11 @@ impl AppState {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(task = %task.id, slot = %slot.name, error = %e, "preparing a worktree failed; trying another");
+                    if was_adopted {
+                        // It may hold unsaved work: never reset, only let go of.
+                        self.store.release_slot(&slot.id, false).await?;
+                        return Err(e.into());
+                    }
                     self.hand_back(&repo, &slot, &cfg).await;
                     last_err = Some(e.into());
                     continue;
@@ -909,6 +939,68 @@ impl AppState {
             return Ok((slot, note));
         }
         Err(last_err.unwrap_or_else(|| ApiError::Internal("could not prepare a worktree".into())))
+    }
+
+    /// Lease `task` the pool worktree (`wt/NN`) that already has `branch` checked out, when no
+    /// one holds it: one orochi lost track of (its row is gone) or parked as dirty. Nothing in
+    /// it is touched, so uncommitted work is still there.
+    async fn adopt_worktree_on(
+        &self,
+        repo: &Repo,
+        task: &Task,
+        branch: &str,
+    ) -> ApiResult<Option<Slot>> {
+        let _g = self.queue_lock.lock().await;
+        let Some(found) = orochi_git::checked_out_branches(&repo.bare_path)
+            .await?
+            .into_iter()
+            .find_map(|(p, b)| (b == branch).then_some(p))
+        else {
+            return Ok(None);
+        };
+        let wt = repo.root_path.join("wt");
+        // Only the pool's own: not `wt/main`, nor a worktree the user made.
+        let Some(name) = found
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_string)
+        else {
+            return Ok(None);
+        };
+        let path = wt.join(&name);
+        if canonical(&path) != canonical(&found) || !orochi_git::is_worktree_root(&path).await {
+            return Ok(None);
+        }
+        let known = self
+            .store
+            .list_slots(&repo.id)
+            .await?
+            .into_iter()
+            .find(|s| s.name == name);
+        let slot = match known {
+            Some(s) => match self.store.lease_reset_slot(&s.id, &task.id).await? {
+                Some(s) => s,
+                None => return Ok(None), // someone else's
+            },
+            None => {
+                let slot = Slot {
+                    id: SlotId::new(),
+                    repo_id: repo.id.clone(),
+                    name,
+                    path,
+                    state: SlotState::Leased,
+                    leased_task: Some(task.id.clone()),
+                    last_reset: None,
+                };
+                self.store.insert_slot(&slot).await?;
+                slot
+            }
+        };
+        self.install_clone_hooks(repo, &slot.path);
+        tracing::info!(repo = %repo.name, slot = %slot.name, task = %task.id, %branch,
+            "took back the worktree that has the task's branch");
+        Ok(Some(slot))
     }
 
     /// Plain-text recap handed to a fresh Claude session that continues an old task (the old
@@ -1101,14 +1193,18 @@ impl AppState {
             return Ok(kept("not this session's worktree".into()));
         }
         let repo = self.store.get_repo(&slot.repo_id).await?;
-        if self.forget_if_gone(&repo, &slot).await {
-            if let Some(t) = &task {
-                self.emit_task_updated_quiet(&t.id).await;
+        match self.forget_if_gone(&repo, &slot).await {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Some(t) = &task {
+                    self.emit_task_updated_quiet(&t.id).await;
+                }
+                return Ok(ExitedWorktree {
+                    released: true,
+                    kept_reason: None,
+                });
             }
-            return Ok(ExitedWorktree {
-                released: true,
-                kept_reason: None,
-            });
+            Err(e) => return Ok(kept(e.to_string())),
         }
         let cfg = orochi_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         if let Some(task) = &task {
@@ -1430,10 +1526,21 @@ impl AppState {
     /// A slot whose directory was deleted (or is no longer a worktree of its own) holds nothing
     /// to lose: forget it, detach it from its task and prune git's record. Returns whether it
     /// was gone. A leftover folder is removed only when it holds nothing but `.claude/`.
-    pub(crate) async fn forget_if_gone(&self, repo: &Repo, slot: &Slot) -> bool {
+    /// While the whole clone is missing nothing is known about the slot: an error, and every
+    /// record stays for when the clone is back.
+    pub(crate) async fn forget_if_gone(&self, repo: &Repo, slot: &Slot) -> ApiResult<bool> {
+        // Checked on both sides, so a clone that is moved away or back meanwhile is noticed.
+        require_clone(repo)?;
         if orochi_git::is_worktree_root(&slot.path).await {
-            return false;
+            return Ok(false);
         }
+        require_clone(repo)?;
+        self.forget_slot(repo, slot).await;
+        Ok(true)
+    }
+
+    /// Drop `slot`, whose directory is gone, and detach it from its task.
+    pub(crate) async fn forget_slot(&self, repo: &Repo, slot: &Slot) {
         tracing::warn!(repo = %repo.name, slot = %slot.name, path = %slot.path.display(),
             "slot directory is gone or not a worktree; forgetting it");
         if let Some(t) = &slot.leased_task {
@@ -1461,7 +1568,6 @@ impl AppState {
         if let Err(e) = orochi_git::prune_worktrees(&repo.bare_path).await {
             tracing::warn!(error = %e, "git worktree prune failed");
         }
-        true
     }
 
     /// [`Self::install_clone_hooks`] for every repo's main checkout and slots (daemon start).
@@ -1487,6 +1593,17 @@ impl AppState {
             }
         }
     }
+}
+
+/// `409` while `repo`'s clone is not on disk (moved away, or on a volume that is not mounted).
+pub(crate) fn require_clone(repo: &Repo) -> ApiResult<()> {
+    if orochi_git::bare_present(&repo.bare_path) {
+        return Ok(());
+    }
+    Err(ApiError::Conflict(format!(
+        "the repo folder {} is missing; put it back and try again",
+        repo.root_path.display()
+    )))
 }
 
 /// Who a slot is leased to.

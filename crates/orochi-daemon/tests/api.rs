@@ -9344,6 +9344,123 @@ async fn a_worktree_deleted_from_disk_is_replaced_on_the_next_message() {
     assert!(p2.join(".git").exists(), "{p2:?}");
 }
 
+/// A task with a worktree and one finished turn: `(repo id, task id, worktree, clone root)`.
+async fn task_in_worktree(e: &Env) -> (String, String, PathBuf, PathBuf) {
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    let slot = e.slot_path(&rid, &e.task(&id).await).await;
+    let root = slot.parent().unwrap().parent().unwrap().to_path_buf();
+    (rid, id, slot, root)
+}
+
+#[tokio::test]
+async fn a_missing_clone_keeps_every_record_until_it_is_back() {
+    let e = setup().await;
+    let (rid, id, slot, root) = task_in_worktree(&e).await;
+    std::fs::write(slot.join("wip.txt"), "wip").unwrap();
+    let before = e.task(&id).await;
+    let slots = slots_of(&e, &rid).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let away = root.with_extension("away");
+    std::fs::rename(&root, &away).unwrap();
+
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("is missing"), "{v}");
+    let (st, v) = e.post(&format!("/api/tasks/{id}/done"), json!({})).await;
+    assert_eq!(st, 409, "{v}");
+    e.state.trim_all_pools().await;
+    let (st, v) = e.post("/api/worktrees/prune", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(slots_of(&e, &rid).await, slots);
+    assert_eq!(e.task(&id).await["slot_id"], before["slot_id"]);
+    assert!(!root.exists(), "nothing was created in its place");
+
+    std::fs::rename(&away, &root).unwrap();
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert!(st < 300, "{v}");
+    let after = e.wait_turns(&id, 2).await;
+    assert_eq!(after["slot_id"], before["slot_id"]);
+    assert_eq!(after["branch"], before["branch"]);
+    assert!(slot.join("wip.txt").exists());
+    let now = e
+        .store
+        .latest_session_for_task(&TaskId(id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(now.id, session.id, "the same session goes on");
+}
+
+#[tokio::test]
+async fn force_finishes_a_task_whose_clone_is_missing() {
+    let e = setup().await;
+    let (_, id, _, root) = task_in_worktree(&e).await;
+    std::fs::rename(&root, root.with_extension("away")).unwrap();
+    let (st, v) = e
+        .post(&format!("/api/tasks/{id}/done"), json!({"force": true}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert!(v["done_at"].is_string() && v["slot_id"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn a_forgotten_worktree_on_the_tasks_branch_is_taken_back() {
+    let e = setup().await;
+    let (rid, id, slot, root) = task_in_worktree(&e).await;
+    let branch = e.task(&id).await["branch"].clone();
+    std::fs::write(slot.join("wip.txt"), "wip").unwrap();
+    // Orochi loses track of the worktree while its folder is away, then it comes back.
+    let away = root.with_extension("away");
+    std::fs::rename(&root, &away).unwrap();
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/archive"),
+            json!({"force": true, "branch": "keep"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    std::fs::rename(&away, &root).unwrap();
+    assert!(slots_of(&e, &rid)
+        .await
+        .iter()
+        .all(|s| s["path"].as_str() != slot.to_str()));
+
+    let (st, v) = e
+        .post(&format!("/api/tasks/{id}/unarchive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert!(st < 300, "{v}");
+    let t = e.wait_turns(&id, 2).await;
+    assert_eq!(e.slot_path(&rid, &t).await, slot);
+    assert_eq!(t["branch"], branch);
+    assert!(slot.join("wip.txt").exists(), "unsaved work is still there");
+}
+
 // ---- model decides the harness; vendor lock ----
 
 async fn transcript_has(e: &Env, tid: &str, needle: &str) -> bool {

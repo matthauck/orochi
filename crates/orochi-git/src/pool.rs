@@ -85,6 +85,12 @@ pub async fn is_worktree_root(path: &Path) -> bool {
     canon(Path::new(&top)) == canon(path)
 }
 
+/// Whether the bare repo at `bare` is there. When it is not (the whole clone was moved away, its
+/// volume is not mounted), a missing worktree says nothing about that worktree.
+pub fn bare_present(bare: &Path) -> bool {
+    bare.join("HEAD").is_file()
+}
+
 /// `git worktree prune` from the bare repo (forget worktrees whose directories are gone).
 pub async fn prune_worktrees(bare: &Path) -> Result<()> {
     run(bare, &["worktree", "prune"]).await?;

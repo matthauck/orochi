@@ -617,15 +617,23 @@ impl AppState {
         if task.done_at.is_some() {
             return Ok(self.store.get_task_view(task_id).await?);
         }
-        self.kill_task_shells(task_id);
         let repo = self.store.get_repo(&task.repo_id).await?;
         let mut slot = self.store.slot_for_task(task_id).await?;
-        // A slot deleted from disk has nothing to lose; don't read the folder around it.
+        // A slot deleted from disk has nothing to lose; don't read the folder around it. With
+        // the whole clone missing the worktree may come back with it: only `force` drops it.
         if let Some(s) = &slot {
-            if self.forget_if_gone(&repo, s).await {
+            let gone = match self.forget_if_gone(&repo, s).await {
+                Err(_) if force => {
+                    self.forget_slot(&repo, s).await;
+                    true
+                }
+                r => r?,
+            };
+            if gone {
                 slot = None;
             }
         }
+        self.kill_task_shells(task_id);
         let cfg = orochi_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         if slot.is_some() {
             // Marks the worktree of an untrusted task, so its teardown hook does not run.
