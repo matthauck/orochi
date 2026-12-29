@@ -2635,6 +2635,130 @@ async fn pr_the_agent_opened_is_linked_at_turn_end_without_a_poll() {
     assert_eq!(pr["my_role"], "author", "{pr}");
 }
 
+/// Commit work on `branch` in `slot` and push it to the task's repo; the upstream PR `n` whose
+/// head it is.
+fn upstream_pr(slot: &Path, branch: &str, n: u64) -> orochi_forge::PrDetail {
+    git(slot, &["switch", "-q", "-c", branch]);
+    std::fs::write(slot.join(format!("{branch}.txt")), "work").unwrap();
+    git(slot, &["add", "-A"]);
+    git(slot, &["commit", "-q", "-m", branch]);
+    git(slot, &["push", "-q", "origin", branch]);
+    let mut d = sample_pr(PrRef::new("upstream", "proj", n), "me", Utc::now());
+    d.head_repo = Some("origin/proj".into());
+    d.head_ref = branch.into();
+    d.head_sha = git(slot, &["rev-parse", "HEAD"]);
+    d
+}
+
+/// The task's repo is a fork and `gh pr create` opened the PR in the upstream repo, which is
+/// not registered: it is linked like a PR of the task's own repo.
+#[tokio::test]
+async fn a_pr_opened_upstream_from_a_fork_is_linked_at_turn_end() {
+    // The task's repo has a PR 1 of its own (`refs/pull/1/head`): not this one.
+    let url = "https://github.com/upstream/proj/pull/1";
+    let e = setup_with(FakeHarness::scripted(vec![
+        waiting_turn(vec![]),
+        waiting_turn(gh_pr_create(url)),
+        waiting_turn(vec![]),
+    ]))
+    .await;
+    let (tid, slot) = started_task(&e).await;
+    let mut d = upstream_pr(&slot, "agent-feature", 1);
+    d.checks = ChecksSummary {
+        total: 1,
+        failed: 1,
+        conclusion: ChecksConclusion::Failure,
+        ..Default::default()
+    };
+    e.forge.set_pr(d);
+
+    send_and_wait_turns(&e, &tid, 2).await;
+    wait_for("the PR linked", || async { task_pr(&e, &tid).await == 1 }).await;
+    let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert_eq!(t["pr_repo"], "upstream/proj", "{t}");
+    assert_eq!(t["status"], "ci_failed", "the PR's CI counts: {t}");
+    let (st, pr) = e.get("/api/prs/github/upstream/proj/1").await;
+    assert_eq!(st, 200, "mirrored: {pr}");
+    assert_eq!(pr["task_ids"], json!([tid]), "{pr}");
+    let b = e.get(&format!("/api/tasks/{tid}/branches")).await.1;
+    assert_eq!(b[0]["pr_repo"], "upstream/proj", "{b}");
+    assert_eq!(b[0]["pr"]["owner"], "upstream", "{b}");
+    // The task's own code: "origin" is not my login, but the head is in the task's repo.
+    let slot_row = e.state.store.slot_for_task(&tid.as_str().into()).await;
+    let path = slot_row.unwrap().unwrap().path;
+    assert!(!orochi_git::is_untrusted_checkout(&path).await);
+    // A later turn end keeps the link, and `ci_status` needs no name for it.
+    send_and_wait_turns(&e, &tid, 3).await;
+    assert_eq!(task_pr(&e, &tid).await, 1);
+    let session = e
+        .state
+        .store
+        .latest_session_for_task(&tid.as_str().into())
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, v) = e
+        .post("/internal/ci-status", json!({"session_id": session.id}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["pr"], "upstream/proj#1", "{v}");
+    assert_eq!(v["ci"], "failure", "{v}");
+}
+
+/// A PR the agent created elsewhere that does not come from the task's repo is neither linked
+/// nor mirrored.
+#[tokio::test]
+async fn a_pr_created_in_another_repo_from_elsewhere_is_not_linked() {
+    let url = "https://github.com/upstream/proj/pull/7";
+    let e = setup_with(FakeHarness::scripted(vec![
+        waiting_turn(vec![]),
+        waiting_turn(gh_pr_create(url)),
+    ]))
+    .await;
+    let (tid, slot) = started_task(&e).await;
+    let mut d = upstream_pr(&slot, "agent-feature", 7);
+    d.head_repo = Some("someone/proj".into());
+    e.forge.set_pr(d);
+    send_and_wait_turns(&e, &tid, 2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(task_pr(&e, &tid).await.is_null());
+    assert_eq!(e.get("/api/prs/github/upstream/proj/7").await.0, 404);
+}
+
+/// Naming the upstream PR of the task's branch links it; a poll that finds one links it too,
+/// and moving to another branch drops the link.
+#[tokio::test]
+async fn upstream_prs_link_by_ci_status_and_by_poll_and_follow_the_branch() {
+    let e = setup_with(FakeHarness::scripted(vec![
+        waiting_turn(vec![]),
+        waiting_turn(vec![]),
+    ]))
+    .await;
+    let (tid, slot) = started_task(&e).await;
+    let id = orochi_core::TaskId(tid.clone());
+    let session = e.state.store.latest_session_for_task(&id).await;
+    let session = session.unwrap().unwrap().id;
+    e.forge.set_pr(upstream_pr(&slot, "first", 7));
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session, "pr": "upstream/proj#7"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(task_pr(&e, &tid).await, 7);
+
+    // Another branch without a PR yet: unlinked at the turn end, then linked by the poll.
+    let next = upstream_pr(&slot, "second", 8);
+    send_and_wait_turns(&e, &tid, 2).await;
+    assert!(task_pr(&e, &tid).await.is_null());
+    e.forge.set_pr(next);
+    e.poll().await;
+    wait_for("the PR linked", || async { task_pr(&e, &tid).await == 8 }).await;
+    let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert_eq!(t["pr_repo"], "upstream/proj", "{t}");
+}
+
 /// The agent pushed its branch under another name (`git push origin HEAD:other`), so no
 /// branch name matches: the PR whose head is the worktree's commit is still the task's, on
 /// the poll that discovers it and at later turn ends.
@@ -2694,7 +2818,7 @@ async fn ci_status_follows_the_branch_to_a_second_pr_in_the_same_turn() {
         .update_task(
             &task,
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(7)),
+                pr: Some(Some(7.into())),
                 ..Default::default()
             },
         )
@@ -2763,7 +2887,7 @@ async fn task_with_pr(e: &Env, number: u64) -> String {
         .update_task(
             &tid,
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(number)),
+                pr: Some(Some(number.into())),
                 ..Default::default()
             },
         )

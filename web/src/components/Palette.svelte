@@ -12,6 +12,7 @@
   import type { PaletteScope } from '../lib/app.svelte';
   import { parsePrLink } from '../lib/prlink';
   import { parseFilter, prTermMatches, wantsClosedPrs } from '../lib/lists';
+  import { taskPrRef } from '../lib/branches';
   import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
 
   interface Entry {
@@ -50,7 +51,7 @@
     Object.values(store.tasks).filter((t) => (t.archived_at ? ui.showArchived : !t.done_at)).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map(
       (t): Entry => ({
         kind: 'task', label: t.archived_at ? `${t.title} (archived)` : t.title,
-        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
+        detail: [t.repo_name, t.branch, taskPrRef(t)].filter(Boolean).join(' · '),
         run: () => openTask(t.id),
       }),
     ),
@@ -60,8 +61,8 @@
     scope !== 'archived' ? [] : Object.values(store.tasks).filter((t) => t.archived_at).sort((a, b) => ((a.archived_at ?? '') < (b.archived_at ?? '') ? 1 : -1)).map(
       (t): Entry => ({
         kind: 'task', label: t.title,
-        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null, `archived ${relTime(t.archived_at, ui.now || Date.now())}`].filter(Boolean).join(' · '),
-        fields: [t.title, [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · ')],
+        detail: [t.repo_name, t.branch, taskPrRef(t), `archived ${relTime(t.archived_at, ui.now || Date.now())}`].filter(Boolean).join(' · '),
+        fields: [t.title, [t.repo_name, t.branch, taskPrRef(t)].filter(Boolean).join(' · ')],
         run: () => void unarchiveAndOpen(t.id),
       }),
     ),
@@ -94,7 +95,7 @@
       .sort((a, b) => (a.repo_id === cur.repo_id) !== (b.repo_id === cur.repo_id) ? (a.repo_id === cur.repo_id ? -1 : 1) : a.updated_at < b.updated_at ? 1 : -1)
       .map((t): Entry => ({
         kind: 'task', label: t.id === cur.parent_id ? `${t.title} (current)` : t.title,
-        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
+        detail: [t.repo_name, t.branch, taskPrRef(t)].filter(Boolean).join(' · '),
         fields: [t.title, [t.repo_name, t.branch].filter(Boolean).join(' · ')],
         run: () => void setTaskParent(cur.id, t.id),
       }));

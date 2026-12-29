@@ -3571,13 +3571,13 @@ impl Runner {
         if st == AgentState::Idle {
             // The linked PR follows the branch the worktree has checked out now.
             match self.state.follow_branch(&tid).await {
-                Ok(Some(n)) => {
+                Ok(Some(pr)) => {
                     // The agent created a PR the mirror does not have yet: fetch and link it
                     // off the turn's path (a forge round trip).
                     let (state, tid) = (self.state.clone(), tid.clone());
                     tokio::spawn(orochi_forge::api_log::scope(
                         "agent opened a PR",
-                        async move { state.link_created_pr(&tid, n).await },
+                        async move { state.link_created_pr(&tid, pr).await },
                     ));
                 }
                 Ok(None) => {}
@@ -3662,13 +3662,13 @@ impl Runner {
             // links it): look in the synced PRs, then in what the agent said.
             if let Some(n) = self.detect_pr(&task, &repo, status.branch.as_deref()).await {
                 let patch = orochi_store::TaskPatch {
-                    pr_number: Some(Some(n)),
+                    pr: Some(Some(n.into())),
                     ..Default::default()
                 };
                 store.update_task(tid, &patch).await?;
                 if let Some(b) = status.branch.as_deref() {
                     store
-                        .record_task_branch(tid, b, Some(n), &orochi_core::now())
+                        .record_task_branch(tid, b, Some(&n.into()), &orochi_core::now())
                         .await?;
                 }
                 has_pr = true;
@@ -3720,7 +3720,7 @@ impl Runner {
         let found = crate::branches::pr_in_transcript(&entries, &full, true)?;
         // A PR the forge knows to be of another branch is an earlier branch's PR (the agent
         // has switched branches since), not this one's.
-        if let Some(p) = self.state.repo_pr(repo, found).await {
+        if let Some(p) = self.state.repo_pr(repo, &found.into()).await {
             if !p.head_ref.is_empty() && slot_branch.is_some_and(|b| b != p.head_ref) {
                 return None;
             }

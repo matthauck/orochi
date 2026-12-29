@@ -91,7 +91,10 @@ export interface TaskView {
   base_branch?: string | null;
   /** The task this one is grouped under (the task that spawned it, or one it was moved under). */
   parent_id?: string | null;
+  /** The linked PR's number, in `pr_repo` when set, else in the task's repo. */
   pr_number: number | null;
+  /** `owner/name` when the linked PR is not in the task's own repo (the upstream of a fork). */
+  pr_repo?: string;
   created_at: string;
   updated_at: string;
   done_at: string | null;
@@ -696,6 +699,7 @@ export interface Usage {
 export interface TaskBranch {
   branch: string;
   pr_number: number | null;
+  pr_repo?: string;
   current: boolean;
   first_seen: string;
   last_seen: string;

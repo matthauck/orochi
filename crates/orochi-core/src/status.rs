@@ -1,6 +1,7 @@
 //! The end-of-turn status line (`orochi-status: <status> — <reason>`) the agent is asked to
 //! append to the final reply of every turn, and its parser. See docs/api.md "Agent status".
 
+use crate::pr::{parse_pr_link, PrLink};
 use serde::{Deserialize, Serialize};
 
 /// What the agent says the user should do next, as of the end of its last turn.
@@ -22,31 +23,37 @@ pub enum AgentStatus {
 }
 
 /// The number of the last `https://<host>/<owner>/<repo>/pull/<n>` URL in `text` whose
-/// `<owner>/<repo>` equals `full_name` (case-insensitive). Trailing punctuation, `)` and
-/// sub-paths (`/files`) are ignored.
+/// `<owner>/<repo>` equals `full_name` (case-insensitive).
 pub fn last_pr_number_in_text(text: &str, full_name: &str) -> Option<u64> {
-    let want = full_name.to_ascii_lowercase();
-    let mut found = None;
+    pr_links_in_text(text)
+        .into_iter()
+        .rev()
+        .find(|l| format!("{}/{}", l.owner, l.repo).eq_ignore_ascii_case(full_name))
+        .map(|l| l.number)
+}
+
+/// Every PR URL in `text`, in order. Trailing punctuation, `)` and sub-paths (`/files`) are
+/// ignored.
+pub fn pr_links_in_text(text: &str) -> Vec<PrLink> {
+    let mut found = vec![];
     let mut rest = text;
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i);
         let after = &tail[3..];
-        let scheme_ok = head.ends_with("https") || head.ends_with("http");
         let end = after
             .find(|c: char| c.is_whitespace() || ")]>\"'<`,".contains(c))
             .unwrap_or(after.len());
-        if scheme_ok {
+        if head.ends_with("https") || head.ends_with("http") {
             let segs: Vec<&str> = after[..end].split('/').collect();
-            if segs.len() >= 5 && segs[3] == "pull" && !segs[0].is_empty() {
-                let digits: String = segs[4].chars().take_while(char::is_ascii_digit).collect();
-                if format!("{}/{}", segs[1], segs[2]).to_ascii_lowercase() == want {
-                    if let Ok(n) = digits.parse::<u64>() {
-                        found = Some(n);
-                    }
-                }
+            if let [host, owner, repo, "pull", n, ..] = segs[..] {
+                let digits = n.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+                // Reparsed, so the names are ones a forge can have.
+                found.extend(parse_pr_link(&format!(
+                    "https://{host}/{owner}/{repo}/pull/{digits}"
+                )));
             }
         }
-        rest = &after[end.min(after.len())..];
+        rest = &after[end..];
     }
     found
 }
@@ -281,6 +288,8 @@ mod tests {
         // The last match wins; other repos in between are ignored.
         let t = "https://github.com/acme/widgets/pull/1 then https://github.com/acme/widgets/pull/2 and https://github.com/x/y/pull/3";
         assert_eq!(f(t), Some(2));
+        let l = pr_links_in_text(t).pop().unwrap();
+        assert_eq!((l.host.as_deref(), l.number), (Some("github.com"), 3));
     }
 
     #[test]

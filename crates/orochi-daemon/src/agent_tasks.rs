@@ -668,8 +668,8 @@ impl AppState {
                     v.task.branch.as_deref().unwrap_or(""),
                     repo,
                     v.task
-                        .pr_number
-                        .map(|n| format!("#{n} {n}"))
+                        .pr()
+                        .map(|p| format!("{p} {}", p.number))
                         .unwrap_or_default(),
                     v.task.id.as_str()
                 )
@@ -704,6 +704,9 @@ impl AppState {
                 "peer_name": orochi_core::peer_name(&repo, &v.task.id),
                 "claude_session_id": claude_session_id,
             });
+            if let Some(r) = &v.task.pr_repo {
+                entry["pr_repo"] = json!(r);
+            }
             if let Some(m) = matched {
                 entry["match"] = json!(m);
             }

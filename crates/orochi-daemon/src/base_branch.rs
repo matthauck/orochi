@@ -35,13 +35,23 @@ impl AppState {
         if let Some(b) = task.base_branch.as_deref().filter(|b| !b.is_empty()) {
             return (b.to_string(), BaseSource::Task);
         }
-        if let Some(n) = task.pr_number {
-            if let Some(b) = self
-                .repo_pr(repo, n)
+        if let Some(pr) = task.pr() {
+            let base = self
+                .repo_pr(repo, &pr)
                 .await
                 .map(|p| p.base_ref)
-                .filter(|b| !b.is_empty())
-            {
+                .filter(|b| !b.is_empty());
+            // An upstream PR's base is a branch there; the diff needs one this clone has.
+            let base = match base {
+                Some(b)
+                    if pr.repo.is_some()
+                        && !orochi_git::base_branch_exists(&repo.bare_path, &b).await =>
+                {
+                    None
+                }
+                b => b,
+            };
+            if let Some(b) = base {
                 let src = if b == repo.default_branch {
                     BaseSource::Default
                 } else {

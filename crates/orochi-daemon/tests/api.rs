@@ -5851,7 +5851,7 @@ async fn a_finished_review_waits_for_my_verdict() {
         .update_task(
             &TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(3)),
+                pr: Some(Some(3.into())),
                 ..Default::default()
             },
         )
@@ -5909,7 +5909,7 @@ async fn ci_status_needs_a_live_session_with_a_pr() {
         .update_task(
             &TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(7)),
+                pr: Some(Some(7.into())),
                 ..Default::default()
             },
         )
@@ -6530,7 +6530,7 @@ async fn diff_base_is_the_prs_base_branch() {
         .update_task(
             &orochi_core::TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(9)),
+                pr: Some(Some(9.into())),
                 ..Default::default()
             },
         )
@@ -7072,8 +7072,9 @@ async fn session_temp_dirs_of_archived_tasks_are_pruned() {
 
 #[tokio::test]
 async fn an_agent_is_asked_to_tidy_a_large_temp_dir() {
-    // An empty script holds the turn open: the agent is at work.
-    let (e, tid) = running_task(FakeHarness::scripted(vec![vec![]])).await;
+    // Empty scripts hold the turn open, also once the request is steered into it: the agent is
+    // at work until the test ends the turn.
+    let (e, tid) = running_task(FakeHarness::scripted(vec![vec![], vec![]])).await;
     let sid = "aaaaaaaa-0000-4000-8000-000000000001";
     let asked = || async {
         transcript_users(&e, &tid)
@@ -7312,7 +7313,7 @@ async fn done_turn_status_follows_the_slot() {
         .update_task(
             &orochi_core::TaskId(tid.clone()),
             &orochi_store::TaskPatch {
-                pr_number: Some(Some(7)),
+                pr: Some(Some(7.into())),
                 ..Default::default()
             },
         )

@@ -201,23 +201,16 @@ impl AppState {
     /// The work task behind a PR: one linked to it by number, else one on its head branch. Open
     /// tasks first, then the newest.
     async fn pr_work_task(&self, pr: &PullRequest, repo_id: &orochi_core::RepoId) -> Option<Task> {
-        let all = self
-            .store
-            .list_tasks(&orochi_store::TaskFilter {
-                include_done: true,
-                archived: orochi_store::ArchivedFilter::All,
-                repo_id: Some(repo_id.clone()),
-                ..Default::default()
-            })
-            .await
-            .ok()?;
-        let mut linked: Vec<Task> = all
-            .into_iter()
-            .filter(|t| {
-                !matches!(t.kind, TaskKind::Review | TaskKind::Triage)
-                    && t.pr_number == Some(pr.number)
-            })
-            .collect();
+        let mut linked: Vec<Task> = vec![];
+        for id in self.pr_view(pr.clone()).await.ok()?.task_ids {
+            linked.extend(
+                self.store
+                    .get_task(&id)
+                    .await
+                    .ok()
+                    .filter(|t| !matches!(t.kind, TaskKind::Review | TaskKind::Triage)),
+            );
+        }
         linked.sort_by_key(|t| {
             (
                 t.archived_at.is_some(),
@@ -228,7 +221,7 @@ impl AppState {
         if let Some(t) = linked.into_iter().next() {
             return Some(t);
         }
-        self.branch_tasks(pr, repo_id)
+        self.branch_tasks(pr, Some(repo_id))
             .await
             .ok()
             .and_then(|v| v.into_iter().next())

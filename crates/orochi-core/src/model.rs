@@ -165,7 +165,12 @@ pub struct Task {
     /// was moved under (`PATCH /api/tasks/:id`, the agent's `set_parent`). Omitted at top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<TaskId>,
+    /// Number of the linked PR, in `pr_repo` when set, else in the task's repo ([`Task::pr`]).
     pub pr_number: Option<u64>,
+    /// `owner/name` of the repo the linked PR is in when it is not the task's own: the upstream
+    /// of a fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_repo: Option<String>,
     /// Harness requested for this task at creation (`claude`, `claude-tmux`); `None` = resolve
     /// from `.orochi/repo.toml` / config at session start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,12 +200,87 @@ pub struct Task {
     pub seen_turn: Option<u32>,
 }
 
+impl Task {
+    /// The linked PR.
+    pub fn pr(&self) -> Option<TaskPr> {
+        Some(TaskPr {
+            number: self.pr_number?,
+            repo: self.pr_repo.clone(),
+        })
+    }
+
+    /// The linked PR's number when it is in the task's own repo: the only PRs whose head can be
+    /// checked out from `origin` (`refs/pull/<n>/head`).
+    pub fn own_pr(&self) -> Option<u64> {
+        self.pr_number.filter(|_| self.pr_repo.is_none())
+    }
+}
+
+impl TaskBranch {
+    /// The branch's PR.
+    pub fn pr(&self) -> Option<TaskPr> {
+        Some(TaskPr {
+            number: self.pr_number?,
+            repo: self.pr_repo.clone(),
+        })
+    }
+}
+
+/// The PR a task (or one of its branches) is linked to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPr {
+    pub number: u64,
+    /// `owner/name` when the PR is not in the task's own repo.
+    pub repo: Option<String>,
+}
+
+/// A PR of the task's own repo.
+impl From<u64> for TaskPr {
+    fn from(number: u64) -> Self {
+        TaskPr { number, repo: None }
+    }
+}
+
+impl TaskPr {
+    /// PR `number` of `full` (`owner/name`), as linked by a task whose repo is `own`.
+    pub fn new(own: Option<&str>, full: &str, number: u64) -> Self {
+        let is_own = own.is_some_and(|o| o.eq_ignore_ascii_case(full));
+        TaskPr {
+            number,
+            repo: (!is_own).then(|| full.to_string()),
+        }
+    }
+
+    /// `owner/name` of the repo the PR is in, for a task whose repo is `own`.
+    pub fn full_repo<'a>(&'a self, own: Option<&'a str>) -> Option<&'a str> {
+        self.repo.as_deref().or(own)
+    }
+
+    /// Whether this is PR `number` of `full`, for a task whose repo is `own`.
+    pub fn is(&self, own: Option<&str>, full: &str, number: u64) -> bool {
+        self.number == number
+            && self
+                .full_repo(own)
+                .is_some_and(|f| f.eq_ignore_ascii_case(full))
+    }
+}
+
+/// `#7`, or `owner/name#7` for a PR of another repo.
+impl std::fmt::Display for TaskPr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#{}", self.repo.as_deref().unwrap_or(""), self.number)
+    }
+}
+
 /// A branch a task's worktree has had checked out (`GET /api/tasks/:id/branches`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskBranch {
     pub branch: String,
     /// The PR of this branch, when one was found (a synced PR, or the agent's own output).
     pub pr_number: Option<u64>,
+    /// See [`Task::pr_repo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_repo: Option<String>,
     pub first_seen: Timestamp,
     pub last_seen: Timestamp,
 }

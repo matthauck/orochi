@@ -45,6 +45,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 { "id": "01J...", "title": "Fix flaky test", "repo_id": "01J...", "slot_id": "01J...|null",
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
+  "pr_repo": "acme/widgets",             // omitted unless the linked PR is in another repo than the task's: the upstream of a fork
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|idle|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
@@ -665,13 +666,15 @@ Branches the task's worktree has had checked out ("related branches / PRs"), cur
 
 ```jsonc
 [
-  { "branch": "orochi/fix-retry", "pr_number": 56, "current": true,
+  { "branch": "orochi/fix-retry", "pr_number": 56, "current": true,   // plus "pr_repo" as on the task
     "first_seen": "...", "last_seen": "...",
     "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 56, "title": "...",
             "state": "open|merged|closed", "draft": false, "html_url": "..." } },  // null until the forge has synced it
   { "branch": "orochi/task-1a2b3c4d", "pr_number": null, "current": false, "first_seen": "...", "last_seen": "...", "pr": null }
 ]
 ```
+
+**PRs in the upstream of a fork.** A task's PR may be in another repo on the same forge when its head branch is in the task's repo (the PR's `head_repo`); `pr_repo` then names that repo, which need not be registered. Everything below, the task status, `ci_status`, the rules and the poll's linking treat it like a PR of the task's repo. When a branch has an open PR in both, the one already linked stays. Such a PR's head is never checked out from `refs/pull/<n>/head` (that number means another PR in `origin`), and its base branch counts for the diff only when the task's repo has a branch of that name. A PR created elsewhere that does not come from the task's repo is not fetched into the mirror or linked.
 
 The linked PR follows the worktree's branch: at each turn end of a work task with a worktree (not review/triage, not detached HEAD) the daemon records the checked-out branch, and if a synced PR of that branch exists (open preferred, else merged; closed unmerged PRs do not count) and differs from `pr_number`, the task is relinked to it (`task_updated`; `pr_updated` for both PRs so their `task_ids` change). A PR is the branch's when its `head_ref` is the checked-out branch or the remote branch it tracks (`git push -u origin HEAD:other`), or, for an open PR, when its `head_sha` is the worktree's `HEAD` commit. When no synced PR matches and the task has none, the output of the agent's latest PR-creating call (`gh pr create`, a `create_pull_request` tool) among its last 2000 transcript entries is checked for a `…/<owner>/<repo>/pull/<n>` URL of the task's repo; a PR not mirrored yet (and not recorded for another of the task's branches) is fetched from the forge at once, without waiting for the searches to list it, then linked the same way (without a forge for the repo the number is linked as is). Tool result summaries keep PR URLs from the part beyond their 500-character cut. The forge poll also links an open authored PR to the task whose leased worktree has its `head_sha` checked out when no task's branch matches. When the agent moved to another branch (not the default branch) that has no PR yet and the linked PR is known to have another head, `pr_number` is cleared; the ship-state check then looks for the new branch's PR as before (a PR URL in the transcript that the forge knows to be of another branch is ignored). The task's `branch` follows the checked-out branch too (never the default branch). PRs a task recorded are kept when they drop out of the forge searches, like linked ones. `404` unknown task.
 

@@ -3,7 +3,7 @@ use crate::{Result, Store, StoreError};
 use orochi_core::event::{TaskUsage, TaskView};
 use orochi_core::{
     now, AgentState, AgentStatus, PrFacts, PrState, RepoId, ReviewDecision, Shipped, SlotId,
-    StatusInputs, Task, TaskId, TaskKind, TaskStatus, Timestamp, Turn, Usage,
+    StatusInputs, Task, TaskId, TaskKind, TaskPr, TaskStatus, Timestamp, Turn, Usage,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
@@ -61,7 +61,7 @@ pub struct TaskPatch {
     pub base_branch: Option<Option<String>>,
     /// The task this one is grouped under (`Some(None)` = top level).
     pub parent_id: Option<Option<TaskId>>,
-    pub pr_number: Option<Option<u64>>,
+    pub pr: Option<Option<TaskPr>>,
     pub done_at: Option<Option<Timestamp>>,
     pub archived_at: Option<Option<Timestamp>>,
     /// "Last seen" snapshot turn number.
@@ -189,6 +189,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         base_branch: r.try_get("base_branch")?,
         parent_id: r.try_get::<Option<String>, _>("parent_id")?.map(TaskId),
         pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
+        pr_repo: r.try_get("pr_repo")?,
         harness: r.try_get("harness")?,
         permission_mode: r.try_get("permission_mode")?,
         model: r.try_get("model")?,
@@ -233,40 +234,40 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model,
   (SELECT p.review_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_review,
   (SELECT json_extract(p.detail, '$.mergeable') FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_mergeable,
   (SELECT json_extract(p.detail, '$.mergeable_state') FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_mergeable_state,
   (SELECT p.state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_state,
   (SELECT p.ci_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_ci,
   (SELECT json_extract(p.detail, '$.merge_queued') FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_queued,
   -- Did I submit a review of the linked PR's head commit: approve, request changes, or comment
   -- (an agent posting the review for me usually comments)? Drafts and dismissals are not verdicts.
   (SELECT COUNT(*) > 0 FROM prs p
      JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
        AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
        AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'commented')
        AND json_extract(j.value, '$.commit_id') = json_extract(p.detail, '$.head_sha')) AS pr_reviewed_head,
   (SELECT p.my_role FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = COALESCE(t.pr_repo, r.full_name) COLLATE NOCASE
      LIMIT 1) AS pr_my_role
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
@@ -516,6 +517,7 @@ impl Store {
                branch        = CASE WHEN ?4  THEN ?5  ELSE branch END,
                base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
                pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
+               pr_repo       = CASE WHEN ?8  THEN ?33 ELSE pr_repo END,
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
                agent_status  = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status END,
                agent_status_reason = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status_reason END,
@@ -540,8 +542,8 @@ impl Store {
         .bind(p.branch.clone().flatten())
         .bind(p.base_commit.is_some())
         .bind(p.base_commit.clone().flatten())
-        .bind(p.pr_number.is_some())
-        .bind(p.pr_number.flatten().map(|n| n as i64))
+        .bind(p.pr.is_some())
+        .bind(p.pr.as_ref().and_then(Option::as_ref).map(|l| l.number as i64))
         .bind(p.done_at.is_some())
         .bind(p.done_at.flatten().map(|t| ts(&t)))
         .bind(p.seen_turn.is_some())
@@ -565,6 +567,7 @@ impl Store {
         .bind(p.base_branch.clone().flatten())
         .bind(p.parent_id.is_some())
         .bind(p.parent_id.clone().flatten().map(|t| t.0))
+        .bind(p.pr.clone().flatten().and_then(|l| l.repo))
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()

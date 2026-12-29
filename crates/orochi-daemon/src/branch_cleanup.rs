@@ -93,19 +93,19 @@ impl AppState {
     /// Whether the forge says the task's PR is merged (a squash merge on a host whose result
     /// git cannot match, e.g. after later commits touched the same lines).
     pub(crate) async fn task_pr_merged(&self, task: &Task) -> bool {
-        let Some(number) = task.pr_number else {
+        let Some(pr) = task.pr() else {
             return false;
         };
         let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
             return false;
         };
-        let Some((owner, name)) = repo.full_name.as_deref().and_then(|f| f.split_once('/')) else {
+        let Some(pr) = crate::branches::pr_ref(&repo, &pr) else {
             return false;
         };
-        let Ok(forge) = self.ci_forge(&repo, owner) else {
+        let Ok(forge) = self.ci_forge(&repo, &pr.owner) else {
             return false;
         };
-        let key = PrKey::new(&forge, owner, name, number);
+        let key = PrKey::new(&forge, &pr.owner, &pr.repo, pr.number);
         matches!(
             self.mirrored_pr(&key).await,
             Ok(Some(d)) if d.state == orochi_forge::PrState::Merged
@@ -187,7 +187,10 @@ impl AppState {
                 if choice == BranchChoice::Delete {
                     format!("deleted as asked ({reason})")
                 } else if pushed && self.task_pr_merged(task).await {
-                    format!("PR #{} is merged", task.pr_number.unwrap_or_default())
+                    match task.pr() {
+                        Some(pr) => format!("PR {pr} is merged"),
+                        None => reason,
+                    }
                 } else {
                     return kept(reason);
                 }
