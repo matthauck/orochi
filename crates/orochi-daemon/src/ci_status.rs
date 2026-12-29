@@ -8,12 +8,15 @@
 //! the PR every [`NUDGE_EVERY`] instead of waiting for the next full poll. A PR not
 //! mirrored yet is fetched by number once either way: hints only refresh PRs orochi already
 //! has.
+//!
+//! The PR is the task's linked one, or the one the caller names (`pr`): a task in a fork has its
+//! PR in the upstream repo, which task links (a number in the task's own repo) cannot express.
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webhook::Target;
-use orochi_core::{PrKey, Repo, SessionId, TaskId};
-use orochi_forge::{CheckItem, CheckStatus, ChecksConclusion, PrDetail, PrState};
+use orochi_core::{PrKey, Repo, SessionId, Task, TaskId};
+use orochi_forge::{CheckItem, CheckStatus, ChecksConclusion, PrDetail, PrRef, PrState};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -39,45 +42,32 @@ impl AppState {
     /// pushed: results for any other head (the mirror may not have seen the push yet) do not
     /// count as settled. `expect` names checks that must exist (and finish) before a passing
     /// result counts: right after a push, a fast check can pass before slower workflows have
-    /// registered their runs.
+    /// registered their runs. `pr` names the PR instead of the task's linked one
+    /// ([`Self::named_pr`]).
     pub async fn ci_status(
         self: &Arc<Self>,
         session_id: &SessionId,
         wait: Duration,
         sha: Option<&str>,
         expect: &[String],
+        pr: Option<&str>,
     ) -> ApiResult<Value> {
         let session = self.store.get_session(session_id).await?;
         let task = self.store.get_task(&session.task_id).await?;
         let wait = wait.min(MAX_WAIT);
         let start = Instant::now();
-        // The agent may have moved to another branch (and PR) since the link was made at the
-        // last turn end, e.g. landing a second PR in one turn: follow the branch now so the
-        // answer is about the PR it just pushed, not the old one.
-        let mut linked = task.pr_number;
-        if linked.is_some() {
-            if let Err(e) = self.follow_branch(&task.id).await {
-                tracing::debug!(task = %task.id, error = %e, "ci_status: following the branch failed");
-            }
-            linked = self.store.get_task(&task.id).await?.pr_number;
-        }
-        let number = match linked {
-            Some(n) => n,
-            None => self.await_task_pr(&task.id, wait).await?.ok_or_else(|| {
-                ApiError::Conflict(
-                    "this task has no pull request yet; push and open one first (if you just \
-                     opened it, call again shortly)"
-                        .into(),
-                )
-            })?,
-        };
         let repo = self.store.get_repo(&task.repo_id).await?;
-        let (owner, name) = repo
+        let (forge, pr) = match pr.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(link) => self.named_pr(&repo, link).await?,
+            None => self.linked_pr(&task, &repo, wait).await?,
+        };
+        let (owner, name, number) = (pr.owner.as_str(), pr.repo.as_str(), pr.number);
+        // The turn-end catch-up is about the linked PR: a result for another one is not its.
+        let is_linked = repo
             .full_name
             .as_deref()
-            .and_then(|f| f.split_once('/'))
-            .ok_or_else(|| ApiError::Conflict("the task's repo has no owner/name".into()))?;
-        let forge = self.ci_forge(&repo, owner)?;
+            .is_some_and(|f| f.eq_ignore_ascii_case(&pr.full_repo()))
+            && self.store.get_task(&task.id).await?.pr_number == Some(number);
         let key = PrKey::new(&forge, owner, name, number);
 
         // A message released an earlier wait in this turn and the agent has not moved on yet:
@@ -132,7 +122,7 @@ impl AppState {
                     continue;
                 }
                 if settled || out_of_time {
-                    if settled && on_sha {
+                    if settled && on_sha && is_linked {
                         crate::state::lock(&self.ci_reported)
                             .insert(task.id.clone(), d.head_sha.clone());
                     }
@@ -234,6 +224,104 @@ impl AppState {
                 return Ok(v);
             }
         }
+    }
+
+    /// The task's own PR and the forge that mirrors it.
+    async fn linked_pr(
+        self: &Arc<Self>,
+        task: &Task,
+        repo: &Repo,
+        wait: Duration,
+    ) -> ApiResult<(String, PrRef)> {
+        // The agent may have moved to another branch (and PR) since the link was made at the
+        // last turn end, e.g. landing a second PR in one turn: follow the branch now so the
+        // answer is about the PR it just pushed, not the old one.
+        let mut linked = task.pr_number;
+        if linked.is_some() {
+            if let Err(e) = self.follow_branch(&task.id).await {
+                tracing::debug!(task = %task.id, error = %e, "ci_status: following the branch failed");
+            }
+            linked = self.store.get_task(&task.id).await?.pr_number;
+        }
+        let number = match linked {
+            Some(n) => n,
+            None => self.await_task_pr(&task.id, wait).await?.ok_or_else(|| {
+                ApiError::Conflict(
+                    "this task has no pull request yet; push and open one first (if you just \
+                     opened it, call again shortly). If the PR is in another repo (this one is \
+                     a fork), name it with `pr`"
+                        .into(),
+                )
+            })?,
+        };
+        let (owner, name) = repo
+            .full_name
+            .as_deref()
+            .and_then(|f| f.split_once('/'))
+            .ok_or_else(|| ApiError::Conflict("the task's repo has no owner/name".into()))?;
+        let forge = self.ci_forge(repo, owner)?;
+        Ok((forge, PrRef::new(owner, name, number)))
+    }
+
+    /// The PR `link` (URL or `owner/repo#n`) names, and the forge that mirrors it. It must
+    /// belong to the task's repo: a PR of it, or one of another repo on the same forge (the
+    /// upstream of a fork) whose head is in it. Anything else is refused before it is mirrored,
+    /// so an agent cannot fill the inbox with PRs that are not the user's.
+    async fn named_pr(&self, repo: &Repo, link: &str) -> ApiResult<(String, PrRef)> {
+        let link = orochi_core::parse_pr_link(link).ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "{link:?} is not a pull request: give its URL or `owner/repo#number`"
+            ))
+        })?;
+        let full = repo
+            .full_name
+            .as_deref()
+            .ok_or_else(|| ApiError::Conflict("the task's repo has no owner/name".into()))?;
+        let forge = self.ci_forge(repo, &link.owner)?;
+        let rt = self
+            .forge_runtime(&forge)
+            .ok_or_else(|| ApiError::NotFound(format!("forge {forge} is not configured")))?;
+        // `ci_forge` may have looked at the owner of the task's repo only.
+        if rt.cfg.is_excluded(&link.owner) {
+            return Err(ApiError::Conflict(format!(
+                "forge {forge:?} excludes owner {:?}, so orochi cannot report this PR's CI; \
+                 check it with the forge's own tools instead (e.g. `gh pr checks`)",
+                link.owner
+            )));
+        }
+        if let Some(host) = link.host.filter(|h| !h.eq_ignore_ascii_case(&rt.cfg.host)) {
+            return Err(ApiError::Conflict(format!(
+                "the PR is on {host}, but this task's repo is on forge {forge:?} ({})",
+                rt.cfg.host
+            )));
+        }
+        let pr = PrRef::new(link.owner, link.repo, link.number);
+        if pr.full_repo().eq_ignore_ascii_case(full) {
+            return Ok((forge, pr));
+        }
+        let key = PrKey::new(&forge, &pr.owner, &pr.repo, pr.number);
+        let detail = match self.mirrored_pr(&key).await? {
+            Some(d) => d,
+            None => {
+                let client = self.forge_client(&forge).await?;
+                orochi_forge::api_log::scope("ci_status", client.pr_detail(&pr))
+                    .await
+                    .map_err(|e| ApiError::Upstream(format!("reading {pr} failed: {e}")))?
+            }
+        };
+        if !detail
+            .head_repo
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(full))
+        {
+            return Err(ApiError::Conflict(format!(
+                "{pr} does not come from this task's repo ({full}): its head is in {}. Only PRs \
+                 opened from {full} or in it can be watched",
+                detail.head_repo.as_deref().unwrap_or("a deleted repo")
+            )));
+        }
+        // The forge's own spelling of owner and repo.
+        Ok((forge, detail.pr))
     }
 
     /// The id of the forge that mirrors `repo`'s PRs: the repo's own, else the one serving its
@@ -664,7 +752,7 @@ fn nudge_due(octobot: Option<u64>, mirrored: bool, since_last: Option<Duration>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orochi_forge::{CheckItem, PrRef};
+    use orochi_forge::CheckItem;
 
     fn detail(c: ChecksConclusion, sha: &str) -> PrDetail {
         let mut d =
