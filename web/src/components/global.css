@@ -66,3 +66,17 @@
 @media (max-width: 800px), (hover: none) and (pointer: coarse) {
   .close-x { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; min-width: 44px; min-height: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: var(--r-pill); }
 }
+
+/* Copy button on fenced code blocks in rendered markdown (lib/copycode.ts). It sits outside the <pre>, so it stays put
+   when the code scrolls sideways. */
+.codeblock { position: relative; }
+.copycode { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; min-height: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--r-sm); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; opacity: 0; }
+.codeblock:hover > .copycode, .copycode:focus-visible, .copycode.copied { opacity: 1; }
+/* --ctl is translucent: keep the solid colour under it so the code does not show through. */
+.copycode:hover, .copycode:active { color: var(--fg); background: linear-gradient(var(--ctl), var(--ctl)) var(--bg-sunk); }
+.copycode.copied { color: var(--ok); }
+.copycode svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.copycode .i-done, .copycode.copied .i-copy { display: none; }
+.copycode.copied .i-done { display: block; }
+/* No hover on touch: always shown, and bigger. */
+@media (hover: none) { .copycode { top: 0; right: 0; width: 32px; height: 32px; opacity: 1; } }

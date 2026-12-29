@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { COPY_CODE_BUTTON } from './copycode';
 import { relTime, renderMarkdown, safeHref, summarizeInput, toolLabel } from './format';
 
 describe('renderMarkdown', () => {
@@ -34,7 +35,7 @@ describe('renderMarkdown', () => {
   it('keeps code blocks and later paragraphs inside list items', () => {
     const html = renderMarkdown('1. run\n   ```sh\n   make <x>\n   ```\n2. then\n\n   more about it\n3. done\n\nafter');
     expect(html).toBe(
-      '<ol><li><p>run</p><pre class="code"><code>make &lt;x&gt;\n</code></pre></li>' +
+      '<ol><li><p>run</p><div class="codeblock"><pre class="code"><code>make &lt;x&gt;\n</code></pre>' + COPY_CODE_BUTTON + '</div></li>' +
         '<li><p>then</p><p>more about it</p></li><li><p>done</p></li></ol><p>after</p>',
     );
   });
@@ -47,8 +48,8 @@ describe('renderMarkdown', () => {
   });
 
   it('handles fences with tildes, longer openers and no closer', () => {
-    expect(renderMarkdown('~~~\n```\n~~~\nx')).toBe('<pre class="code"><code>```\n</code></pre><p>x</p>');
-    expect(renderMarkdown('```\nopen to the end\n~~~')).toBe('<pre class="code"><code>open to the end\n~~~\n</code></pre>');
+    expect(renderMarkdown('~~~\n```\n~~~\nx')).toBe('<div class="codeblock"><pre class="code"><code>```\n</code></pre>' + COPY_CODE_BUTTON + '</div><p>x</p>');
+    expect(renderMarkdown('```\nopen to the end\n~~~')).toBe('<div class="codeblock"><pre class="code"><code>open to the end\n~~~\n</code></pre>' + COPY_CODE_BUTTON + '</div>');
   });
 
   it('links only http(s) and escapes everything else', () => {
