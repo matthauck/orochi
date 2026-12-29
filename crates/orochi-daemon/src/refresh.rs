@@ -224,8 +224,12 @@ impl AppState {
             tracing::info!(forge, owner = %t.owner, %why, "refresh hint ignored: owner excluded");
             return 0;
         }
-        let class = classify(&t.event, &t.action);
-        let involve = may_involve_me(&t.event, &t.action);
+        let class = if t.repeated {
+            HintClass::Dirty
+        } else {
+            classify(&t.event, &t.action)
+        };
+        let involve = !t.repeated && may_involve_me(&t.event, &t.action);
         let mut started = 0;
         for n in &t.numbers {
             Self::count_hint(&rt, |a| a.hints += 1);
@@ -234,7 +238,7 @@ impl AppState {
                 Self::count_hint(&rt, |a| a.hints_ignored += 1);
             }
             let label = pr.to_string();
-            if t.event == "check_run" && t.action == "completed" {
+            if !t.repeated && t.event == "check_run" && t.action == "completed" {
                 self.verify_check_hint(&rt, pr.clone());
             }
             match self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {

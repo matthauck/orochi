@@ -2,7 +2,8 @@
 //! `POST /webhook/github`. Deliveries must carry a valid `X-Hub-Signature-256`; a valid delivery
 //! only triggers a targeted re-poll of the PR it mentions (coalesced per PR, see
 //! [`crate::refresh`]), so there is a single normalization path (the poller). Polling stays the
-//! baseline.
+//! baseline. A delivery received again (a redelivery, or a captured one sent once more) is only
+//! worth marking its PRs to be refetched lazily.
 
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -13,7 +14,9 @@ use axum::Router;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -21,6 +24,41 @@ type HmacSha256 = Hmac<Sha256>;
 struct Hook {
     state: Arc<AppState>,
     secret: Arc<Vec<u8>>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+/// How long a delivery is remembered.
+const REPEAT_WINDOW: Duration = Duration::from_secs(3600);
+/// Most deliveries remembered (the oldest is forgotten first).
+const REPEAT_MAX: usize = 4096;
+
+/// The signatures (so the bodies) of the deliveries acted on recently.
+#[derive(Default)]
+struct Seen {
+    order: VecDeque<(Instant, Vec<u8>)>,
+    set: HashSet<Vec<u8>>,
+}
+
+impl Seen {
+    /// Whether the delivery signed `sig` was already seen; remembers it if not.
+    fn repeated(&mut self, sig: Vec<u8>, now: Instant) -> bool {
+        while self.order.len() >= REPEAT_MAX
+            || self
+                .order
+                .front()
+                .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= REPEAT_WINDOW)
+        {
+            let Some((_, old)) = self.order.pop_front() else {
+                break;
+            };
+            self.set.remove(&old);
+        }
+        if !self.set.insert(sig.clone()) {
+            return true;
+        }
+        self.order.push_back((now, sig));
+        false
+    }
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -33,12 +71,14 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The signature bytes of a `sha256=<hex>` header.
+fn signature(header: &str) -> Option<Vec<u8>> {
+    unhex(header.trim().strip_prefix("sha256=")?)
+}
+
 /// Check a `sha256=<hex>` header against the HMAC-SHA256 of `body` (constant-time compare).
 pub fn verify_signature(secret: &[u8], body: &[u8], header: &str) -> bool {
-    let Some(hex) = header.trim().strip_prefix("sha256=") else {
-        return false;
-    };
-    let Some(sig) = unhex(hex) else {
+    let Some(sig) = signature(header) else {
         return false;
     };
     let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
@@ -58,6 +98,8 @@ pub struct Target {
     pub numbers: Vec<u64>,
     pub event: String,
     pub action: String,
+    /// The same delivery was received before.
+    pub repeated: bool,
 }
 
 /// Events that can change what the poller normalizes.
@@ -131,6 +173,7 @@ pub fn target_of(event: &str, p: &Value) -> Option<Target> {
         numbers,
         event: event.to_string(),
         action: p["action"].as_str().unwrap_or("").to_string(),
+        repeated: false,
     })
 }
 
@@ -188,7 +231,10 @@ async fn github(
         return (StatusCode::BAD_REQUEST, "bad json");
     };
     match target_of(event, &payload) {
-        Some(t) => {
+        Some(mut t) => {
+            // Keyed by the signature's bytes, not the header: hex has more than one spelling.
+            t.repeated = signature(sig)
+                .is_some_and(|s| crate::state::lock(&h.seen).repeated(s, Instant::now()));
             h.state.queue_webhook_refresh(t);
             (StatusCode::ACCEPTED, "queued")
         }
@@ -201,6 +247,7 @@ pub fn webhook_router(state: Arc<AppState>, secret: &str) -> Router {
     let hook = Hook {
         state,
         secret: Arc::new(secret.as_bytes().to_vec()),
+        seen: Arc::default(),
     };
     Router::new()
         .route("/webhook/github", post(github))
@@ -257,6 +304,21 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         format!("sha256={hex}")
+    }
+
+    #[test]
+    fn repeats_are_recognised_for_a_while() {
+        let mut seen = Seen::default();
+        let t0 = Instant::now();
+        assert!(!seen.repeated(vec![1], t0));
+        assert!(seen.repeated(vec![1], t0));
+        assert!(!seen.repeated(vec![2], t0));
+        assert!(!seen.repeated(vec![1], t0 + REPEAT_WINDOW));
+        for i in 0..REPEAT_MAX as u32 {
+            assert!(!seen.repeated(i.to_be_bytes().to_vec(), t0 + REPEAT_WINDOW));
+        }
+        assert_eq!(seen.order.len(), REPEAT_MAX);
+        assert_eq!(seen.set.len(), REPEAT_MAX);
     }
 
     #[test]

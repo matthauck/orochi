@@ -341,6 +341,7 @@ impl AppState {
                         numbers: vec![number],
                         event: event.to_string(),
                         action,
+                        repeated: false,
                     },
                 );
             }

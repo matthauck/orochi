@@ -118,7 +118,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
     "api_not_modified": 150,            // of those, conditional requests answered 304 (no rate-limit cost)
     "hints": 300,                       // change hints received (octobot + webhooks), per PR named
     "hints_coalesced": 240,             // folded into a refresh already waiting for the PR to go quiet
-    "hints_ignored": 20,                // actions that change nothing the inbox or rules look at (labels, assignees, ...): PR only marked dirty
+    "hints_ignored": 20,                // actions that change nothing the inbox or rules look at (labels, assignees, ...) and webhook deliveries received before: PR only marked dirty
     "hints_deferred": 5,                // PR nothing depends on now: marked dirty instead of refetched
     "dirty_prs": 3                      // PRs marked dirty right now
   }
