@@ -954,8 +954,12 @@ async fn permission_roundtrip() {
     let pid = perm["id"].as_str().unwrap();
     assert!(!pending.is_finished(), "long-poll must stay open");
 
+    // The permission is listed a moment before the agent's state changes.
+    wait_for("the agent to wait on the permission", || async {
+        e.task(&tid).await["agent_state"] == "waiting_permission"
+    })
+    .await;
     let v = e.task(&tid).await;
-    assert_eq!(v["agent_state"], "waiting_permission");
     assert_eq!(v["pending_permissions"], 1);
     assert_eq!(v["turn"], "me");
     let (_, inbox) = e.get("/api/inbox").await;

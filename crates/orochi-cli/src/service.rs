@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 pub const LAUNCHD_LABEL: &str = "dev.orochi.daemon";
 
+/// How long launchd lets the daemon stop its sessions before it kills it. Its default can be as
+/// short as 5 seconds.
+const EXIT_TIMEOUT_SECS: u32 = 30;
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -56,6 +60,8 @@ pub fn launchd_plist(exe: &Path, env: &[(String, String)], log: &Path) -> String
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>ExitTimeOut</key>
+  <integer>{EXIT_TIMEOUT_SECS}</integer>
   <key>StandardOutPath</key>
   <string>{log}</string>
   <key>StandardErrorPath</key>
@@ -164,6 +170,7 @@ mod tests {
         assert!(p.contains("<string>/usr/local/bin/orochi</string>"));
         assert!(p.contains("/a:/b&amp;c"));
         assert!(p.contains("--foreground"));
+        assert!(p.contains("<key>ExitTimeOut</key>\n  <integer>30</integer>"));
         let u = systemd_unit(Path::new("/usr/local/bin/orochi"), &env);
         assert!(u.contains("ExecStart=\"/usr/local/bin/orochi\" daemon --foreground"));
         assert!(u.contains("Environment=\"PATH=/a:/b&c\""));

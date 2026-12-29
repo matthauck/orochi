@@ -13,6 +13,15 @@ mod types;
 
 pub use types::*;
 
+/// How long a session's `shutdown` waits for the process to exit once its stdin is closed. A
+/// busy agent does not: it finishes its turn first.
+pub(crate) const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long it then waits after SIGTERM before SIGKILL. Together with [`EXIT_WAIT`] this stays
+/// well under the 5 seconds launchd can give a stopping daemon: past that the daemon is killed
+/// and its agents work on without it.
+pub(crate) const TERM_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How a harness process ended, for a person: `exited with status 1`, `was killed by signal 9`.
 pub fn describe_exit(status: Option<std::process::ExitStatus>) -> String {
     use std::os::unix::process::ExitStatusExt;

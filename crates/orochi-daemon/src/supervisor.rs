@@ -590,8 +590,16 @@ impl AppState {
             });
         }
         let pid_guard = AgentPidGuard::register(self, hs.pid(), &session.id);
+        // For the next daemon, should this one be killed. A tmux session is meant to outlive us.
+        let pid_file = match kind {
+            crate::cgroups::ScopeKind::Tmux => None,
+            _ => hs.pid().and_then(|p| {
+                crate::leftovers::PidFile::write(&self.info.run_dir(), session.id.as_str(), p)
+            }),
+        };
         tokio::spawn(async move {
             let _pid_guard = pid_guard;
+            let _pid_file = pid_file;
             let _token_guard = token_guard;
             runner.run(hs, rx).await
         });
@@ -2069,6 +2077,8 @@ impl AppState {
 
     async fn recover_state_inner(self: &Arc<Self>) -> ApiResult<Recovery> {
         let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
+        // Before anything can resume a session next to its old process.
+        crate::leftovers::stop_all(&self.info.run_dir()).await;
         self.deny_stale_permissions().await;
         self.finish_stale_shell_runs().await;
         let killed = self.stop_subwork_after_restart().await;

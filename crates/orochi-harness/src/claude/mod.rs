@@ -95,7 +95,7 @@ impl ClaudeConfig {
             daemon_url: daemon_url.into(),
             protected_paths: Vec::new(),
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
-            shutdown_timeout: Duration::from_secs(5),
+            shutdown_timeout: crate::EXIT_WAIT,
             claude_config_dir: None,
             trust_workspaces: false,
         }
@@ -673,7 +673,7 @@ impl HarnessSession for ClaudeSession {
             {
                 tracing::warn!("claude did not exit after stdin close; killing process group");
                 self.signal_group("TERM").await;
-                if tokio::time::timeout(Duration::from_secs(2), &mut h)
+                if tokio::time::timeout(crate::TERM_WAIT, &mut h)
                     .await
                     .is_err()
                 {

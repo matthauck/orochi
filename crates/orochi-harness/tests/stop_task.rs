@@ -155,3 +155,37 @@ async fn system_prompt_is_passed_as_a_private_file() {
     assert!(!args.contains("a long system prompt"));
     assert!(!path.exists(), "removed after claude exited");
 }
+
+/// launchd can kill a daemon 5 seconds after asking it to stop, which would leave an agent that
+/// is still busy running without it.
+#[tokio::test]
+async fn shutdown_of_a_busy_agent_ends_before_launchd_kills_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("busy-claude");
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\ntrap '' TERM\necho '{TASK_STARTED}'\nwhile :; do sleep 0.1; done\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1");
+    cfg.binary = bin;
+    cfg.runtime_dir = dir.path().join("run");
+    cfg.claude_config_dir = Some(dir.path().join("claude-config"));
+    let mut s = ClaudeAdapter::new(cfg)
+        .start(SessionSpec::new(dir.path(), "sess1".into(), "task1".into()))
+        .await
+        .unwrap();
+    // Its trap is set once it has written something.
+    assert!(s.events().next().await.is_some());
+    let pid = s.pid().unwrap().to_string();
+    let began = std::time::Instant::now();
+    s.shutdown().await.unwrap();
+    assert!(began.elapsed() < std::time::Duration::from_millis(4500));
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success());
+}
