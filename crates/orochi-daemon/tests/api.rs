@@ -3369,6 +3369,87 @@ async fn agents_list_and_message_related_tasks() {
 }
 
 #[tokio::test]
+async fn only_the_starter_or_the_user_makes_a_parent_whose_word_is_the_users() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let starter = id_of(&e.new_task(&rid, "starter").await);
+    let other = id_of(&e.new_task(&rid, "other").await);
+    e.wait_turns(&starter, 1).await;
+    e.wait_turns(&other, 1).await;
+    let call = |path: &'static str, task: String, body: Value| {
+        let e = &e;
+        async move {
+            let session = e
+                .store
+                .latest_session_for_task(&TaskId(task))
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = body;
+            body["session_id"] = json!(session.id);
+            let r = e
+                .http
+                .post(format!("{}{path}", e.base))
+                .bearer_auth(e.state.session_token_for_test(&session.id))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status().as_u16();
+            (status, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (st, v) = call(
+        "/internal/spawn-task",
+        starter.clone(),
+        json!({"prompt": "work"}),
+    )
+    .await;
+    assert_eq!(st, 201, "{v}");
+    let child = v["task_id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    // The header of the message `from` sends the child.
+    let mut turns = 1;
+    let mut header = |from: String| {
+        turns += 1;
+        let (call, child, e) = (&call, child.clone(), &e);
+        async move {
+            let body = json!({"task_id": child, "message": "do it"});
+            let (st, v) = call("/internal/message-task", from, body).await;
+            assert_eq!(st, 200, "{v}");
+            e.wait_turns(&child, turns).await;
+            let users = transcript_users(e, &child).await;
+            let text = users.last().unwrap()["text"].as_str().unwrap();
+            text.split_once("]\n\n").unwrap().0.to_string()
+        }
+    };
+    assert!(header(starter.clone())
+        .await
+        .contains("), your parent task."));
+
+    // Another task grouping the child under itself does not get its word taken as mine.
+    let group = json!({"task_id": child, "parent": "me"});
+    let (st, v) = call("/internal/set-parent", other.clone(), group).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(header(other.clone())
+        .await
+        .contains("), another orochi task."));
+    // Back under its starter, the starter's does again.
+    let back = json!({"task_id": child, "parent": starter});
+    let (st, _) = call("/internal/set-parent", other.clone(), back).await;
+    assert_eq!(st, 200);
+    assert!(header(starter.clone())
+        .await
+        .contains("), your parent task."));
+    // And where I group it, that parent's does.
+    let (st, v) = patch_task(&e, &child, json!({"parent_id": other})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(header(other.clone()).await.contains("), your parent task."));
+}
+
+#[tokio::test]
 async fn tasks_group_under_a_parent_and_archive_together() {
     let e = setup().await;
     let repo = e.add_repo().await;

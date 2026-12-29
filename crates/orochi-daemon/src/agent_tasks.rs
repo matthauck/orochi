@@ -116,6 +116,7 @@ impl AppState {
             })
             .await?;
         let id = view.task.id.clone();
+        self.store.set_task_delegator(&id, Some(&caller.id)).await?;
         if req.child {
             self.set_parent(&id, Some(caller.id.clone()), "agent")
                 .await?;
@@ -813,7 +814,10 @@ impl AppState {
         // Titles have no newlines, so the header ends at the first `]\n\n` (`FromTask::body`).
         // The sender's place in the recipient's task tree, so a parent's direction is read as
         // such and not as a stranger's request.
-        let role = if target.parent_id.as_ref() == Some(&me.id) {
+        // Grouping alone is not enough: any agent of the repo can group tasks (`set_parent`).
+        let delegated = target.parent_id.as_ref() == Some(&me.id)
+            && self.store.task_delegator(&target.id).await?.as_ref() == Some(&me.id);
+        let role = if delegated {
             "your parent task"
         } else if me.parent_id.as_ref() == Some(&target.id) {
             "your child task"

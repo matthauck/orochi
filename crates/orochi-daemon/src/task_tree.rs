@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 impl AppState {
     /// Group `id` under `parent` (`None` = top level). Refuses a parent that is the task
-    /// itself or grouped under it, which would make a cycle.
+    /// itself or grouped under it, which would make a cycle. Only a grouping `by` the user
+    /// makes the parent's messages the user's direction (`Store::task_delegator`).
     pub(crate) async fn set_parent(
         &self,
         id: &TaskId,
@@ -48,6 +49,9 @@ impl AppState {
                     pt.title, task.title
                 )));
             }
+        }
+        if by == "user" {
+            self.store.set_task_delegator(id, parent.as_ref()).await?;
         }
         if task.parent_id != parent {
             let patch = TaskPatch {

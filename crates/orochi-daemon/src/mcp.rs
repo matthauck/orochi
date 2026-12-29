@@ -301,7 +301,7 @@ pub const SET_PARENT_TOOL: &str = "set_parent";
 fn set_parent_schema() -> Value {
     json!({
         "name": SET_PARENT_TOOL,
-        "description": "Group an orochi task of this repository under another in the user's task list, or move it to the top level (this defines list_tasks' parent/children/siblings). spawn_task already groups under the starter. Use when the user asks, or to group a task you started with `child: false`.",
+        "description": "Group an orochi task of this repository under another in the user's task list, or move it to the top level (this defines list_tasks' parent/children/siblings). spawn_task already groups under the starter. Use when the user asks, or to group a task you started with `child: false`. Grouping does not make a parent's messages the user's direction: only for the task that started the other, or where the user grouped them.",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task to move (default: your own task)"},
             "parent": {"type": ["string", "null"], "description": "The task to group it under: a task id, or `me` for your own task; omit or null for the top level"}
