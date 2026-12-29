@@ -125,7 +125,20 @@ impl AppState {
         if req.prompt.trim().is_empty() {
             return Err(ApiError::BadRequest("prompt must not be empty".into()));
         }
-        self.create_task_inner(req).await
+        self.create_task_inner(req, None).await
+    }
+
+    /// [`Self::create_task`] for a task that the untrusted task `starter` asks for: it is
+    /// untrusted from the start ([`crate::trust`]), and its first message says whose it is.
+    pub(crate) async fn create_task_untrusted(
+        self: &Arc<Self>,
+        req: CreateTask,
+        starter: orochi_core::FromTask,
+    ) -> ApiResult<TaskView> {
+        if req.prompt.trim().is_empty() {
+            return Err(ApiError::BadRequest("prompt must not be empty".into()));
+        }
+        self.create_task_inner(req, Some(starter)).await
     }
 
     /// [`Self::create_task`] without a first message (`req.prompt` is ignored): the session
@@ -137,10 +150,14 @@ impl AppState {
             ));
         }
         req.prompt = String::new();
-        self.create_task_inner(req).await
+        self.create_task_inner(req, None).await
     }
 
-    async fn create_task_inner(self: &Arc<Self>, req: CreateTask) -> ApiResult<TaskView> {
+    async fn create_task_inner(
+        self: &Arc<Self>,
+        req: CreateTask,
+        starter: Option<orochi_core::FromTask>,
+    ) -> ApiResult<TaskView> {
         let repo = self.store.get_repo(&req.repo_id).await?;
         if repo.clone.as_ref().map(|c| c.state) == Some(orochi_core::CloneState::Failed) {
             return Err(ApiError::BadRequest(format!(
@@ -177,6 +194,8 @@ impl AppState {
         new.permission_mode = settings.permission_mode;
         new.model = settings.model;
         new.effort = settings.effort;
+        // Written with the row, so nothing ever sees the task as trusted.
+        new.untrusted = starter.is_some();
         let task = self.store.create_task(&new).await?;
         let attachments = self.adopt_new_attachments(&task.id, &req.attachments).await;
         if !named {
@@ -198,19 +217,40 @@ impl AppState {
                 text: "started without a first message; the session waits for yours".into(),
             }
         } else {
+            let text = match &starter {
+                Some(from) => format!(
+                    "{}\n\n{}",
+                    crate::agent_tasks::untrusted_brief_header(from),
+                    req.prompt
+                ),
+                None => req.prompt,
+            };
             TranscriptKind::UserMessage {
-                text: req.prompt,
+                text,
                 queued: false,
                 withdrawn: false,
                 steered: false,
                 attachments,
                 pasted: vec![],
                 notice: None,
-                from_task: None,
+                from_task: starter.clone(),
                 deliver_at: None,
             }
         };
         let entry = self.store.append_transcript(&task.id, None, first).await?;
+        // After the first message, which must stay the first entry (`first_prompt`).
+        if starter.is_some() && self.store.claim_untrusted_note(&task.id).await? {
+            self.system_note(
+                &task.id,
+                None,
+                SystemLevel::Warning,
+                "This task runs untrusted: it was started by an untrusted task. Setup and \
+                 teardown hooks and the project's Claude settings, hooks and MCP servers are \
+                 skipped, and it gets no SSH agent."
+                    .to_string(),
+            )
+            .await;
+        }
         self.audit(
             "task_created",
             Some(task.id.as_str()),

@@ -2,11 +2,11 @@
 //! would run project code or hand out credentials asks here: worktree preparation, session
 //! launch and resume, setup and teardown hooks, and the daemon's hook dispatch.
 //!
-//! A checkout is untrusted in a review or triage task, and in any task on a PR whose head is in
-//! a fork that is not the user's own. A task made for a PR checks out its head, so it is
-//! untrusted unless the head is known to be in the base repository or in the user's fork. A
-//! task that started on a branch of its own and got a PR later stays as it is until that PR's
-//! head is known to be elsewhere.
+//! A checkout is untrusted in a review or triage task, in any task started by an untrusted one,
+//! and in any task on a PR whose head is in a fork that is not the user's own. A task made for a
+//! PR checks out its head, so it is untrusted unless the head is known to be in the base
+//! repository or in the user's fork. A task that started on a branch of its own and got a PR
+//! later stays as it is until that PR's head is known to be elsewhere.
 
 use crate::state::AppState;
 use orochi_core::transcript::SystemLevel;
@@ -54,7 +54,7 @@ impl Untrusted {
                 ),
                 Unknown::Error => format!("orochi could not check whose code PR #{pr} holds"),
             },
-            Untrusted::Marked => "its checkout holds code from someone else's fork".into(),
+            Untrusted::Marked => "it was recorded as untrusted earlier".into(),
         }
     }
 }
@@ -218,6 +218,18 @@ impl AppState {
             Err(orochi_store::StoreError::NotFound(_)) => false,
             Err(_) => true,
         }
+    }
+
+    /// Whether what `task`'s agent writes, and whatever it starts, is to be taken as
+    /// untrusted: the task is, or that cannot be told.
+    pub(crate) async fn untrusted_source(&self, task: &Task) -> bool {
+        // [`Self::untrusted`] goes on without these two when they cannot be read.
+        if self.store.get_task(&task.id).await.is_err()
+            || self.store.slot_for_task(&task.id).await.is_err()
+        {
+            return true;
+        }
+        self.untrusted(task).await.is_some()
     }
 
     /// Take from an untrusted task what was handed out while it was trusted: its agent socket,

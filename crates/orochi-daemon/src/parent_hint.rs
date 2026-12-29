@@ -55,11 +55,16 @@ impl AppState {
         {
             return;
         }
-        let reason = view
-            .agent_status_reason
-            .as_deref()
-            .map(|r| format!(" ({r})"))
-            .unwrap_or_default();
+        // An untrusted subtask's own words stay out: the hint can go in front of a message
+        // of the user's. Clients read `stopped: <status>.` either way.
+        let reason = if self.untrusted_source(&view.task).await {
+            ". It is an untrusted source, so its reason is left out".to_string()
+        } else {
+            view.agent_status_reason
+                .as_deref()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default()
+        };
         let text = format!(
             "[orochi: subtask {:?} (task {}) stopped: {}{reason}. A hint only, no need to answer; \
              list_tasks or message_task if you need more.]",

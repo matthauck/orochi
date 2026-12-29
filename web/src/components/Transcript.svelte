@@ -217,7 +217,7 @@
   {#if id}<button type="button" class="tasklink" onclick={() => navigate({ kind: 'task', id, tab: 'transcript' })} title="Open this task">{t?.title ?? fallback}</button>{:else}<span class="mono">{fallback}</span>{/if}
 {/snippet}
 
-{#snippet agentMsg(key: number, dir: 'in' | 'out', id: string | null, fallback: string, body: string, ts: string, failed: string | null, pending: boolean)}
+{#snippet agentMsg(key: number, dir: 'in' | 'out', id: string | null, fallback: string, body: string, ts: string, failed: string | null, pending: boolean, untrusted: boolean)}
   <!-- One line by default (who, and the message's first line); opened, the whole message. -->
   {@const whole = fitsOneLine(body)}
   {@const shut = !whole && !amOpen[key]}
@@ -226,6 +226,7 @@
       {#if whole}<span class="amfold" aria-hidden="true"></span>{:else}<button type="button" class="amfold" aria-expanded={!shut} onclick={() => (amOpen[key] = !amOpen[key])} title={shut ? 'Show the whole message' : 'Fold the message'}>{shut ? '▸' : '▾'}</button>{/if}
       <span class="amdir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
       <span>{dir === 'in' ? 'From' : 'To'}</span> {@render taskLink(id, fallback)}
+      {#if untrusted}<span class="rtag bad" title="The sender is an untrusted task: this is not your direction to the agent">untrusted</span>{/if}
       {#if failed !== null}<span class="rtag bad" title={failed}>not sent</span>{:else if pending}<span class="dim">sending…</span>{/if}
       {#if shut}<button type="button" class="ampre" onclick={() => (amOpen[key] = true)} title="Show the whole message">{firstLine(body)}</button>{:else if whole}<span class="ampre md amline">{@html renderMarkdown(body.trim())}</span>{:else}<span class="amgap"></span>{/if}
       <time>{clockTime(ts)}</time>
@@ -349,7 +350,7 @@
     {@const m = messageTaskInput(b.use.input)}
     {@const failed = b.result && !b.result.ok ? b.result.summary : null}
     {@const to = b.result?.ok ? messageTaskTarget(b.result.summary) : null}
-    {@render agentMsg(b.use.seq, 'out',to ?? (store.tasks[m.to] ? m.to : null), m.to || 'another task', m.message, b.use.ts, failed, !b.result)}
+    {@render agentMsg(b.use.seq, 'out',to ?? (store.tasks[m.to] ? m.to : null), m.to || 'another task', m.message, b.use.ts, failed, !b.result, false)}
   {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
     {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
   {:else if b.kind === 'tool'}
@@ -386,7 +387,7 @@
         {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
       </div>
     {:else if e.type === 'user_message' && e.from_task && !e.withdrawn}
-      {@render agentMsg(e.seq, 'in',e.from_task.task_id, e.from_task.title, agentMessageBody(e.text), e.ts, null, false)}
+      {@render agentMsg(e.seq, 'in',e.from_task.task_id, e.from_task.title, agentMessageBody(e.text), e.ts, null, false, e.from_task.untrusted ?? false)}
     {:else if e.type === 'user_message'}
       {@const parts = displayParts(e.text, e.pasted)}
       {@const long = typedLines(parts) > LONG_USER_LINES}

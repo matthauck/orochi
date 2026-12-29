@@ -22,6 +22,8 @@ pub struct NewTask {
     pub permission_mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Record the task as untrusted from the start (see [`TaskTrust::untrusted`]).
+    pub untrusted: bool,
 }
 
 impl NewTask {
@@ -38,6 +40,7 @@ impl NewTask {
             permission_mode: None,
             model: None,
             effort: None,
+            untrusted: false,
         }
     }
 }
@@ -47,7 +50,7 @@ impl NewTask {
 pub struct TaskTrust {
     /// The PR whose head the checkout was made from.
     pub checkout_pr: Option<u64>,
-    /// Known to hold code from someone else's fork.
+    /// Known to hold code from someone else's fork, or started by a task that was untrusted.
     pub untrusted: bool,
 }
 
@@ -412,8 +415,8 @@ impl Store {
         let id = TaskId::new();
         let at = ts(&now());
         sqlx::query(
-            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at,checkout_pr)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at,checkout_pr,untrusted)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(id.as_str())
         .bind(&new.title)
@@ -431,6 +434,7 @@ impl Store {
         .bind(&at)
         // A task made for a PR checks out its head; a PR linked later does not set this.
         .bind(new.pr_number.map(|n| n as i64))
+        .bind(new.untrusted)
         .execute(&self.pool)
         .await?;
         self.get_task(&id).await

@@ -119,6 +119,9 @@ impl Notice {
 pub struct FromTask {
     pub task_id: TaskId,
     pub title: String,
+    /// The sender was an untrusted task when it sent this: not the user's direction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 impl FromTask {

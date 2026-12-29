@@ -181,7 +181,7 @@ Rules never touch the forge themselves: they start or wake agent sessions (which
 
 ## Untrusted checkouts
 
-Review and triage tasks, and any task on a pull request from someone else's fork, have an untrusted checkout: no `.orochi/repo.toml` setup or teardown hooks, none of the project's Claude settings, hooks or MCP servers, and no SSH agent (`SSH_AUTH_SOCK` is empty and `GIT_SSH_COMMAND` is `ssh -o IdentityAgent=none` for its session, `!` commands and terminal, so `git fetch` or `push` over ssh needs a key file or fails). There is no setting to turn this off. A fork counts as yours when its owner is your login on the forge, ignoring case; see [SECURITY.md](../SECURITY.md#other-peoples-code) for exactly which pull requests count and what is not covered.
+Review and triage tasks, any task on a pull request from someone else's fork, and any task an untrusted task's agent started, have an untrusted checkout: no `.orochi/repo.toml` setup or teardown hooks, none of the project's Claude settings, hooks or MCP servers, and no SSH agent (`SSH_AUTH_SOCK` is empty and `GIT_SSH_COMMAND` is `ssh -o IdentityAgent=none` for its session, `!` commands and terminal, so `git fetch` or `push` over ssh needs a key file or fails). There is no setting to turn this off. A fork counts as yours when its owner is your login on the forge, ignoring case; see [SECURITY.md](../SECURITY.md#other-peoples-code) for exactly which pull requests count and what is not covered.
 
 ## Repo hooks under Codex
 
