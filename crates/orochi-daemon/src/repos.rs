@@ -532,7 +532,15 @@ impl AppState {
         }
         let mut deleted_files = false;
         if opts.delete_files && repo.root_path.exists() {
-            match tokio::fs::remove_dir_all(&repo.root_path).await {
+            // Checked again here: the check above was made before the awaits since.
+            let (root, path) = (root.clone(), repo.root_path.clone());
+            let removed = tokio::task::spawn_blocking(move || match within_root(&root, &path) {
+                Some(p) => std::fs::remove_dir_all(p),
+                None => Err(std::io::Error::other("it is no longer inside repos_root")),
+            })
+            .await
+            .map_err(ApiError::internal)?;
+            match removed {
                 Ok(()) => deleted_files = true,
                 Err(e) => tracing::warn!(path = %repo.root_path.display(), error = %e,
                     "deleting the repo's files failed"),
@@ -678,5 +686,45 @@ fn fresh_clone() -> RepoClone {
         percent: None,
         error: None,
         started_at: now(),
+    }
+}
+
+/// `p` with its parent directory resolved, if that is `root` or inside it and `p` is not `root`
+/// itself. Act on the result at once, with no await in between: an earlier check says nothing
+/// about what a path component points at now. A symlink at `p` is not followed.
+pub(crate) fn within_root(root: &Path, p: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let parent = std::fs::canonicalize(p.parent()?).ok()?;
+    let out = parent.join(p.file_name()?);
+    (parent.starts_with(&root) && out != root).then_some(out)
+}
+
+#[cfg(test)]
+mod within_tests {
+    use super::*;
+
+    #[test]
+    fn within_root_resolves_symlinked_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, outside) = (tmp.path().join("root"), tmp.path().join("outside"));
+        std::fs::create_dir_all(root.join("a/repo")).unwrap();
+        std::fs::create_dir_all(outside.join("repo")).unwrap();
+        let real = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(
+            within_root(&root, &root.join("a/repo")),
+            Some(real.join("a/repo"))
+        );
+        assert_eq!(within_root(&root, &root), None);
+        assert_eq!(within_root(&root, &outside.join("repo")), None);
+        // A parent swapped for a link leading out.
+        std::fs::rename(root.join("a"), root.join("old-a")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("a")).unwrap();
+        assert_eq!(within_root(&root, &root.join("a/repo")), None);
+        // A link at the path itself is named, not followed.
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        assert_eq!(
+            within_root(&root, &root.join("link")),
+            Some(real.join("link"))
+        );
     }
 }
