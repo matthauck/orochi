@@ -97,8 +97,41 @@ fn remove_created(dir: &Path, top: &Option<PathBuf>) {
     }
 }
 
+/// Move what is in directory `src` into the existing directory `dst`: directories on both sides
+/// are merged (every project dir has a `memory/`, often empty), and a file already there with the
+/// same content is dropped. Files that differ stay in `src` and are added to `kept`; emptied
+/// directories are removed. Symlinks are moved as they are, never followed.
+fn merge_dir(src: &Path, dst: &Path, kept: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(src) else {
+        kept.push(src.to_path_buf());
+        return;
+    };
+    for e in rd.flatten() {
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        let Ok(there) = std::fs::symlink_metadata(&to) else {
+            if std::fs::rename(&from, &to).is_err() {
+                kept.push(from);
+            }
+            continue;
+        };
+        let here = e.file_type();
+        if there.is_dir() && here.as_ref().is_ok_and(|t| t.is_dir()) {
+            merge_dir(&from, &to, kept);
+            continue;
+        }
+        let same = there.is_file()
+            && here.is_ok_and(|t| t.is_file())
+            && matches!((std::fs::read(&from), std::fs::read(&to)), (Ok(a), Ok(b)) if a == b);
+        if !same || std::fs::remove_file(&from).is_err() {
+            kept.push(from);
+        }
+    }
+    // Fails, as it should, while something was kept.
+    let _ = std::fs::remove_dir(src);
+}
+
 /// Rename `<config>/projects/<old>` to `<new>` for each slug pair; when `<new>` exists already
-/// its missing entries are moved in. Best effort: problems become warnings. Returns how many
+/// the two are merged ([`merge_dir`]). Best effort: problems become warnings. Returns how many
 /// project dirs were moved.
 pub(crate) fn migrate_claude_projects(
     config_dir: &Path,
@@ -127,25 +160,15 @@ pub(crate) fn migrate_claude_projects(
             }
             continue;
         }
-        let Ok(rd) = std::fs::read_dir(&src) else {
-            continue;
-        };
-        let mut kept = 0;
-        for e in rd.flatten() {
-            let to = dst.join(e.file_name());
-            if to.exists() || std::fs::rename(e.path(), &to).is_err() {
-                kept += 1;
-            }
-        }
-        if kept > 0 {
+        let mut kept = Vec::new();
+        merge_dir(&src, &dst, &mut kept);
+        if !kept.is_empty() {
+            let names: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
             warnings.push(format!(
-                "{kept} entr{} of Claude project dir {} already exist in {} and were left in place",
-                if kept == 1 { "y" } else { "ies" },
-                src.display(),
-                dst.display()
+                "Claude's files of both directories were merged into {}, except these, which differ there and were left in place: {}",
+                dst.display(),
+                names.join(", ")
             ));
-        } else {
-            let _ = std::fs::remove_dir(&src);
         }
         n += 1;
     }
@@ -643,6 +666,35 @@ mod tests {
         );
         assert!(p.join("-old-b/same.jsonl").is_file());
         assert_eq!(w.len(), 1, "{w:?}");
+    }
+
+    /// Every project dir has a `memory/`: two of them merge, and only real clashes are reported.
+    #[test]
+    fn migrate_merges_memory_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("projects");
+        for d in ["-old/memory", "-new/memory", "-old2/memory", "-new2/memory"] {
+            std::fs::create_dir_all(p.join(d)).unwrap();
+        }
+        std::fs::write(p.join("-old/memory/note.md"), "mine").unwrap();
+        std::fs::write(p.join("-old/memory/same.md"), "same").unwrap();
+        std::fs::write(p.join("-new/memory/same.md"), "same").unwrap();
+        std::fs::write(p.join("-old2/memory/MEMORY.md"), "one").unwrap();
+        std::fs::write(p.join("-new2/memory/MEMORY.md"), "two").unwrap();
+        let pair = |a: &str, b: &str| vec![(a.to_string(), b.to_string())];
+        let mut w = Vec::new();
+        migrate_claude_projects(tmp.path(), &pair("-old", "-new"), &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(!p.join("-old").exists());
+        let note = std::fs::read_to_string(p.join("-new/memory/note.md")).unwrap();
+        assert_eq!(note, "mine");
+
+        migrate_claude_projects(tmp.path(), &pair("-old2", "-new2"), &mut w);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("-old2/memory/MEMORY.md"), "{w:?}");
+        let read = |f: &str| std::fs::read_to_string(p.join(f)).unwrap();
+        assert_eq!(read("-old2/memory/MEMORY.md"), "one");
+        assert_eq!(read("-new2/memory/MEMORY.md"), "two");
     }
 
     #[test]

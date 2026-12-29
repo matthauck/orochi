@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openPrCounts, openTaskCounts, repoRows, slotText } from './repos';
+import { openPrCounts, openTaskCounts, removeWithTasks, repoRows, slotText } from './repos';
 import type { PrView, Repo, Slot, TaskView } from './types';
 
 const repo = (id: string, full_name: string | null, name = 'x', remote_url = 'git@github.com:o/x.git') => ({ id, name, full_name, remote_url }) as Repo;
@@ -32,5 +32,17 @@ describe('slotText', () => {
     expect(slotText(undefined)).toBeNull();
     expect(slotText([s('free'), s('leased'), s('dirty')])).toBe('1 / 3 leased, 1 dirty');
     expect(slotText([])).toBe('0 / 0 leased');
+  });
+});
+
+describe('removing a repo with archived tasks', () => {
+  const why = 'the repo has 3 archived tasks; removing it deletes them (pass force)';
+  it('names the repo and keeps the files choice', () => {
+    const del = removeWithTasks('o/x', '/src/x', why, true);
+    expect(del.text).toBe('Removing o/x deletes its 3 archived tasks and its files in /src/x.');
+    expect(del.button).toBe('Delete tasks and files');
+    const keep = removeWithTasks('o/x', '/src/x', why.replace('3 archived tasks', '1 archived task'), false);
+    expect(keep.text).toBe('Removing o/x deletes its 1 archived task. Its files stay in /src/x.');
+    expect(keep.button).toBe('Delete tasks, keep files');
   });
 });

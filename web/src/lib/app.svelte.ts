@@ -1972,6 +1972,8 @@ function upsertRepo(repo: Repo) {
   if (i >= 0) store.repos[i] = repo;
   else store.repos.push(repo);
 }
+/** A failed or partly failed change to a repo: stays until dismissed, since it may name paths to act on. */
+const repoError = (text: string) => toast(text, 'error', { sticky: true });
 /** Unregister a repo (`DELETE /api/repos/:id`). Resolves `'needs_force'` (with the daemon's
  * message) when only archived tasks stand in the way, so the caller can ask again. */
 export async function removeRepo(
@@ -1985,7 +1987,7 @@ export async function removeRepo(
     if (e instanceof ApiError && e.status === 409 && !opts.force && /archived task/.test(e.message)) {
       return { ok: false, needsForce: e.message };
     }
-    toast(errMsg(e), 'error');
+    repoError(errMsg(e));
     return { ok: false };
   }
   removedRepos.add(id);
@@ -2001,7 +2003,7 @@ export async function renameRepo(id: string, url: string): Promise<Repo | null> 
     toast(`Now ${repoLabel(r)}`);
     return r;
   } catch (e) {
-    toast(errMsg(e), 'error');
+    repoError(errMsg(e));
     return null;
   }
 }
@@ -2020,10 +2022,10 @@ export async function moveRepo(id: string, path: string): Promise<boolean> {
     upsertRepo(r.repo);
     const name = repoLabel(r.repo);
     toast(r.moved ? `Moved ${name} to ${r.to}` : `${name} is already at ${r.to}`);
-    for (const w of r.warnings) toast(w, 'error');
+    for (const w of r.warnings) repoError(w);
     return true;
   } catch (e) {
-    toast(errMsg(e), 'error');
+    repoError(errMsg(e));
     return false;
   }
 }
