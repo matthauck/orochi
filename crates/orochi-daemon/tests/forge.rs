@@ -2795,6 +2795,52 @@ async fn ci_status_fetches_its_pr_when_searches_miss_it() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// The task's repo is a fork: its PR is in the upstream repo, so the agent names it.
+#[tokio::test]
+async fn ci_status_answers_for_a_named_upstream_pr_from_this_fork() {
+    let e = setup().await;
+    let pr = |owner: &str, n: u64, head_repo: &str| {
+        let mut d = sample_pr(PrRef::new(owner, "proj", n), "some-bot", Utc::now());
+        d.head_repo = Some(head_repo.into());
+        d.checks = ChecksSummary {
+            total: 1,
+            passed: 1,
+            conclusion: ChecksConclusion::Success,
+            ..Default::default()
+        };
+        e.forge.set_pr(d);
+    };
+    pr("upstream", 3, "Origin/proj");
+    pr("upstream", 4, "someone/proj");
+    pr("example-org", 5, "origin/proj");
+    // The task's own link is left alone and not what is reported.
+    let session = task_with_pr(&e, 9).await;
+    let ask = |pr: &'static str| {
+        e.post(
+            "/internal/ci-status",
+            json!({"session_id": session, "pr": pr}),
+        )
+    };
+    for link in ["https://github.com/upstream/proj/pull/3", "Upstream/proj#3"] {
+        let (st, v) = ask(link).await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["pr"], "upstream/proj#3", "{v}");
+        assert_eq!(v["ci"], "success", "{v}");
+        assert_eq!(v["settled"], true, "{v}");
+    }
+    // Someone else's PR is refused, and not mirrored.
+    let (st, v) = ask("upstream/proj#4").await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("someone/proj"), "{v}");
+    assert_eq!(e.get("/api/prs/github/upstream/proj/4").await.0, 404);
+    let (st, v) = ask("example-org/proj#5").await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("excludes owner"), "{v}");
+    let (st, v) = ask("https://ghe.example.com/upstream/proj/pull/3").await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(ask("not a pr").await.0, 400);
+}
+
 /// My team `core` (with tina) is requested on #40 by stranger; the poll mirrors it.
 async fn team_requested_pr(e: &Env) -> PrRef {
     let pr = PrRef::new("acme", "widgets", 40);

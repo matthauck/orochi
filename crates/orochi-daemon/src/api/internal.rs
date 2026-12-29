@@ -154,11 +154,13 @@ struct CiStatusReq {
     sha: Option<String>,
     #[serde(default)]
     expect_checks: Vec<String>,
+    /// URL or `owner/repo#n`; absent = the task's linked PR.
+    pr: Option<String>,
 }
 
-/// `POST /internal/ci-status` (`ci_status` MCP tool): the CI state of the session's own PR,
-/// optionally held open until the checks settle (at most thirty minutes). `409` when the task has
-/// no PR, `404` when orochi has not mirrored it yet.
+/// `POST /internal/ci-status` (`ci_status` MCP tool): the CI state of the session's own PR
+/// (or the one `pr` names, e.g. in the upstream of a fork), optionally held open until the checks
+/// settle (at most `MAX_WAIT`). `409` when the task has no PR or `pr` is not from its repo, `404` when orochi has not mirrored it yet.
 pub async fn ci_status(
     State(s): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -171,6 +173,7 @@ pub async fn ci_status(
             std::time::Duration::from_secs(req.wait_secs),
             req.sha.as_deref(),
             &req.expect_checks,
+            req.pr.as_deref(),
         )
         .await?;
     Ok(Json(out))
