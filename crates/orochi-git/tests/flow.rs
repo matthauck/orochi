@@ -1195,3 +1195,22 @@ async fn empty_clone_follows_history_started_elsewhere() {
     assert_eq!(again.base_commit, prep.base_commit);
     assert_eq!(live_base(&old, "main").await.unwrap(), prep.base_commit);
 }
+
+#[tokio::test]
+async fn show_file_refuses_a_file_over_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = make_remote(tmp.path());
+    let big = std::fs::File::create(repo.join("big.bin")).unwrap();
+    big.set_len(SHOW_FILE_MAX + 1).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "big"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    assert!(matches!(
+        show_file(&repo, &head, "big.bin").await,
+        Err(GitError::TooLarge { .. })
+    ));
+    let small = show_file(&repo, &head, "src/lib.rs").await.unwrap();
+    assert_eq!(small.as_deref(), Some("fn a() {}\nfn b() {}\n"));
+    assert_eq!(show_file(&repo, &head, "nope").await.unwrap(), None);
+    assert!(show_file(&repo, "0123456789", "src/lib.rs").await.is_err());
+}

@@ -1,12 +1,14 @@
 //! GitHub (github.com and GitHub Enterprise Server) implementation of [`Forge`].
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use orochi_core::{TeamRef, Timestamp};
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH};
+use reqwest::redirect::Policy;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -47,6 +49,11 @@ impl GitHubConfig {
     }
 }
 
+/// Pages of 100 read from one team's member list. A team larger than this is returned
+/// truncated; callers only need to know that it is large (the daemon ignores teams of more than
+/// 200 members).
+const TEAM_MEMBER_PAGES: usize = 3;
+
 /// Most ETag entries kept (search URLs carry a moving `since`, so the key space grows).
 const MAX_CACHE: usize = 200;
 /// Most entries of the in-memory (never persisted) cache of PR detail sub-resources.
@@ -79,6 +86,7 @@ struct Page {
 
 pub struct GitHubForge {
     client: reqwest::Client,
+    follow_redirects: Arc<AtomicBool>,
     rest_base: String,
     graphql_url: String,
     token: String,
@@ -111,8 +119,7 @@ impl GitHubForge {
             token,
         )?;
         f.max_pages = cfg.max_pages.max(1);
-        f.exclude = ExcludeSet::new(&cfg.exclude_owners);
-        Ok(f)
+        Ok(f.with_exclude_owners(&cfg.exclude_owners))
     }
 
     /// Build a client against explicit REST/GraphQL URLs (used for GHE overrides and tests).
@@ -121,12 +128,25 @@ impl GitHubForge {
         graphql_url: impl Into<String>,
         token: impl Into<String>,
     ) -> Result<Self> {
+        let follow = Arc::new(AtomicBool::new(true));
+        let following = follow.clone();
+        // With excluded owners no redirect is followed: a renamed or transferred repo answers
+        // under its old name with one that does not say who owns it now.
+        let redirects = Policy::custom(move |attempt| {
+            if following.load(Ordering::Relaxed) {
+                Policy::default().redirect(attempt)
+            } else {
+                attempt.stop()
+            }
+        });
         let client = reqwest::Client::builder()
             .user_agent(concat!("orochi-forge/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(redirects)
             .build()?;
         Ok(Self {
             client,
+            follow_redirects: follow,
             rest_base: rest_base.into().trim_end_matches('/').to_string(),
             graphql_url: graphql_url.into(),
             token: token.into(),
@@ -148,6 +168,8 @@ impl GitHubForge {
         S: AsRef<str>,
     {
         self.exclude = ExcludeSet::new(owners);
+        self.follow_redirects
+            .store(self.exclude.is_empty(), Ordering::Relaxed);
         self
     }
 
@@ -289,13 +311,27 @@ impl GitHubForge {
 
     /// Follow `Link: rel="next"`; flatten arrays (or the array under `key`).
     async fn get_all(&self, url: &str, key: Option<&str>, cached: Cache) -> Result<Vec<Value>> {
+        let (items, more) = self.get_up_to(url, key, cached, self.max_pages).await?;
+        if more {
+            tracing::warn!(url, "pagination cap reached");
+        }
+        Ok(items)
+    }
+
+    /// [`Self::get_all`] stopping after `max_pages`; also whether pages were left unread.
+    async fn get_up_to(
+        &self,
+        url: &str,
+        key: Option<&str>,
+        cached: Cache,
+        max_pages: usize,
+    ) -> Result<(Vec<Value>, bool)> {
         let mut out = Vec::new();
         let mut next = Some(url.to_string());
         let mut pages = 0;
         while let Some(u) = next {
-            if pages >= self.max_pages {
-                tracing::warn!(url, "pagination cap reached");
-                break;
+            if pages >= max_pages {
+                return Ok((out, true));
             }
             pages += 1;
             let page = self.get_page(&u, cached).await?;
@@ -322,7 +358,7 @@ impl GitHubForge {
                 ok
             });
         }
-        Ok(out)
+        Ok((out, false))
     }
 
     async fn delete_json(&self, url: &str, body: &Value) -> Result<Value> {
@@ -585,6 +621,12 @@ impl Forge for GitHubForge {
             &format!("{base}/issues/{}/comments", pr.number),
             &[("per_page", "100")],
         )?;
+        // GraphQL resolves a renamed or transferred repo's old name without saying so. With
+        // excluded owners, read the pull alone first: REST answers that name with a redirect,
+        // which is not followed, so nothing else is asked.
+        if !self.exclude.is_empty() {
+            self.get_page(&pull_url, Cache::Detail).await?;
+        }
         let (pull, reviews, comments, threads) = tokio::try_join!(
             self.get_page(&pull_url, Cache::Detail),
             self.get_all(&reviews_url, None, Cache::Detail),
@@ -785,7 +827,8 @@ impl Forge for GitHubForge {
             &format!("/orgs/{org}/teams/{slug}/members"),
             &[("per_page", "100")],
         )?;
-        let items = self.get_all(&url, None, Cache::Off).await?;
+        let pages = TEAM_MEMBER_PAGES.min(self.max_pages);
+        let (items, _) = self.get_up_to(&url, None, Cache::Off, pages).await?;
         Ok(items
             .iter()
             .filter_map(|v| v.get("login").and_then(Value::as_str).map(str::to_string))

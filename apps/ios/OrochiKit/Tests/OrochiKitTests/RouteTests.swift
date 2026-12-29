@@ -87,6 +87,33 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual(reply, "")
     }
 
+    func testSilentConnectionIsClosed() async throws {
+        await tunnel.stop()
+        tunnel.headTimeout = .milliseconds(200)
+        base = try await tunnel.start().url
+        let began = Date()
+        let reply = try await rawExchange(port: base.port ?? 0, pieces: ["GET / HT"])
+        XCTAssertEqual(reply, "")
+        XCTAssertLessThan(Date().timeIntervalSince(began), 2.5, "closed before the test's own 3s timeout")
+    }
+
+    func testConnectionsAreLimited() async throws {
+        await tunnel.stop()
+        tunnel.maxConnections = 2
+        base = try await tunnel.start().url
+        let port = base.port ?? 0
+        try await Task.sleep(nanoseconds: 300_000_000)  // the health check's connection is gone
+        let held = [try connected(port: port), try connected(port: port)]
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let request = ["GET /nope HTTP/1.1\r\nHost: a\r\n\r\n"]
+        let refused = try await rawExchange(port: port, pieces: request)
+        XCTAssertEqual(refused, "")
+        held.forEach { close($0) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let served = try await rawExchange(port: port, pieces: request)
+        XCTAssertTrue(served.contains("<html>bundled</html>"), served)
+    }
+
     // MARK: Parsing
 
     func testConnectionRewrite() {
@@ -114,16 +141,9 @@ final class RouteTests: XCTestCase {
     /// the server closes (or 3s).
     private func rawExchange(port: Int, pieces: [String]) async throws -> String {
         try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global().async {
-                let fd = socket(AF_INET, SOCK_STREAM, 0)
-                var addr = sockaddr_in()
-                addr.sin_family = sa_family_t(AF_INET)
-                addr.sin_port = in_port_t(port).bigEndian
-                addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-                let rc = withUnsafePointer(to: &addr) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-                }
-                guard rc == 0 else { close(fd); cont.resume(throwing: TunnelError.closed); return }
+            DispatchQueue.global().async { [self] in
+                let fd: Int32
+                do { fd = try connected(port: port) } catch { cont.resume(throwing: error); return }
                 var tv = timeval(tv_sec: 3, tv_usec: 0)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
                 for p in pieces {
@@ -141,5 +161,24 @@ final class RouteTests: XCTestCase {
                 cont.resume(returning: String(decoding: out, as: UTF8.self))
             }
         }
+    }
+
+    /// A blocking socket connected to the listener.
+    private func connected(port: Int) throws -> Int32 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(port).bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        guard rc == 0 else {
+            close(fd)
+            throw TunnelError.closed
+        }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        return fd
     }
 }

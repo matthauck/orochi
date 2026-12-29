@@ -74,6 +74,9 @@ pub struct Comment {
     pub reactions: Vec<String>,
 }
 
+/// Most lines one comment may be on (and so quote).
+pub const QUOTE_MAX_LINES: u32 = 10_000;
+
 /// Anchor path of a comment on a report item (`Comment::report_item`): no file has it.
 pub const REPORT_ANCHOR_PATH: &str = "";
 
@@ -242,6 +245,9 @@ fn norm(s: &str) -> &str {
 
 /// Find `quote` as a contiguous block in `file_lines`; pick the occurrence nearest `orig_start`
 /// (ties: earlier). Returns a 1-based inclusive range or `None`. Trailing whitespace is ignored.
+///
+/// One pass over the file (Knuth-Morris-Pratt on whole lines): the time grows with the sizes of
+/// the quote and the file added, not multiplied.
 pub fn reanchor<S: AsRef<str>>(
     quote: &[String],
     file_lines: &[S],
@@ -250,20 +256,34 @@ pub fn reanchor<S: AsRef<str>>(
     if quote.is_empty() || quote.len() > file_lines.len() {
         return None;
     }
+    let q: Vec<&str> = quote.iter().map(|s| norm(s)).collect();
+    // `back[i]`: the longest proper prefix of `q[..=i]` that also ends it.
+    let mut back = vec![0; q.len()];
+    let mut k = 0;
+    for i in 1..q.len() {
+        while k > 0 && q[i] != q[k] {
+            k = back[k - 1];
+        }
+        k += usize::from(q[i] == q[k]);
+        back[i] = k;
+    }
+    let dist = |s: u32| (i64::from(s) - i64::from(orig_start)).abs();
     let mut best: Option<u32> = None;
-    for i in 0..=(file_lines.len() - quote.len()) {
-        let ok = quote
-            .iter()
-            .enumerate()
-            .all(|(j, q)| norm(file_lines[i + j].as_ref()) == norm(q));
-        if !ok {
+    let mut k = 0;
+    for (i, line) in file_lines.iter().enumerate() {
+        let line = norm(line.as_ref());
+        while k > 0 && line != q[k] {
+            k = back[k - 1];
+        }
+        k += usize::from(line == q[k]);
+        if k < q.len() {
             continue;
         }
-        let start = (i + 1) as u32;
-        let dist = |s: u32| (i64::from(s) - i64::from(orig_start)).abs();
+        let start = (i + 2 - q.len()) as u32;
         if best.is_none_or(|b| dist(start) < dist(b)) {
             best = Some(start);
         }
+        k = back[k - 1];
     }
     best.map(|s| (s, s + quote.len() as u32 - 1))
 }
@@ -469,6 +489,28 @@ mod tests {
             reanchor(&q(&["a", "b", "c", "b", "c", "d", "e"]), &file, 1),
             None
         );
+    }
+
+    #[test]
+    fn reanchor_finds_overlapping_and_repeated_blocks() {
+        let file = ["a", "a", "a", "b", "a", "a", "b"];
+        let q = |v: &[&str]| strs(v);
+        assert_eq!(reanchor(&q(&["a", "a", "b"]), &file, 1), Some((2, 4)));
+        assert_eq!(reanchor(&q(&["a", "a", "b"]), &file, 7), Some((5, 7)));
+        // Occurrences that overlap each other.
+        assert_eq!(reanchor(&q(&["a", "a"]), &file, 2), Some((2, 3)));
+        assert_eq!(reanchor(&q(&["a", "b", "a"]), &file, 1), Some((3, 5)));
+    }
+
+    /// A long quote that almost matches at every line of a long file.
+    #[test]
+    fn reanchor_of_a_long_repetitive_quote_is_quick() {
+        let file = vec!["x"; 200_000];
+        let mut quote = vec!["x".to_string(); QUOTE_MAX_LINES as usize];
+        quote.push("y".into());
+        let began = std::time::Instant::now();
+        assert_eq!(reanchor(&quote, &file, 1), None);
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
     }
 
     fn sent() -> Comment {

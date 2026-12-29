@@ -25,6 +25,10 @@ The listener looks at the first request of each connection: API requests are for
 are (non-upgrade ones with `Connection: close`, so the browser opens a fresh connection for the
 next request), everything else is answered locally and the connection is closed.
 
+Other apps on the device can reach the port, so it holds at most 128 connections at once (more
+are closed as they arrive), and closes one that has not sent a whole request head within 60
+seconds.
+
 The web view loads `http://127.0.0.1:<local port>/` with the token handed to the page at
 document start (the in-memory global `window.__OROCHI_TOKEN__`, only on that origin; the script also
 removes an `orochi.token` an older build left in `localStorage`), never in the URL and never on disk. The local

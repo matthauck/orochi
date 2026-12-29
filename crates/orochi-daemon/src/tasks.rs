@@ -602,7 +602,11 @@ impl AppState {
             .await?
             .into_iter()
             .find_map(|e| match e.kind {
-                TranscriptKind::UserMessage { text, .. } => Some(text),
+                TranscriptKind::UserMessage {
+                    text,
+                    withdrawn: false,
+                    ..
+                } => Some(text),
                 _ => None,
             }))
     }

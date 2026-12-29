@@ -28,6 +28,9 @@ pub enum GitError {
         code: Option<i32>,
         output: String,
     },
+    /// A file is too large to read into memory.
+    #[error("{path} is {size} bytes, over the {limit} byte limit")]
+    TooLarge { path: String, size: u64, limit: u64 },
     #[error("parse error: {0}")]
     Parse(String),
     #[error("repo config error: {0}")]

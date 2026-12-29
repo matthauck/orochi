@@ -18,6 +18,11 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Largest accepted upload of any other file (the agent reads it from disk).
 pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
+/// Most bytes one task's uploads may hold (and, together, the uploads waiting for a new task).
+pub const MAX_TASK_ATTACHMENTS_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Uploads are refused when they would leave less than this free on the data directory's disk.
+pub const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Legacy image layout: `<id>.<ext>`.
 const LEGACY_TYPES: &[(&str, &str)] = &[
     ("image/png", "png"),
@@ -151,6 +156,58 @@ fn default_file_name(media_type: &str) -> String {
         Some(e) => format!("{stem}.{e}"),
         None => stem.to_string(),
     }
+}
+
+/// Why an upload of `new` bytes is refused, given the `held` bytes already stored beside it
+/// and the `free` bytes on the disk (`None`: unknown).
+fn refuse_upload(new: u64, held: u64, free: Option<u64>) -> Option<String> {
+    let gb = |b: u64| b / (1024 * 1024 * 1024);
+    if held.saturating_add(new) > MAX_TASK_ATTACHMENTS_BYTES {
+        return Some(format!(
+            "attachments are limited to {} GB per task; start another task for more files",
+            gb(MAX_TASK_ATTACHMENTS_BYTES)
+        ));
+    }
+    free.is_some_and(|f| f.saturating_sub(new) < MIN_FREE_BYTES)
+        .then(|| {
+            format!(
+                "the disk holding orochi's data has less than {} GB free; free some space first",
+                gb(MIN_FREE_BYTES)
+            )
+        })
+}
+
+/// Bytes of the files under `dir` (0 when it does not exist). Symlinks are not followed.
+fn bytes_under(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => bytes_under(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Free space on the disk holding `dir` (or its nearest existing ancestor).
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)] // the field types vary by OS
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = dir.ancestors().find(|a| a.exists())?;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: statvfs reads a NUL-terminated path and writes one `statvfs`, read only when it
+    // reports success.
+    let s = unsafe {
+        if libc::statvfs(path.as_ptr(), s.as_mut_ptr()) != 0 {
+            return None;
+        }
+        s.assume_init()
+    };
+    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -333,6 +390,14 @@ impl AppState {
                 }
             )));
         }
+        let held_dir = dir.to_path_buf();
+        let (held, free) =
+            tokio::task::spawn_blocking(move || (bytes_under(&held_dir), free_bytes(&held_dir)))
+                .await
+                .map_err(ApiError::internal)?;
+        if let Some(why) = refuse_upload(bytes.len() as u64, held, free) {
+            return Err(ApiError::Conflict(why));
+        }
         let id = ulid::Ulid::generate().to_string();
         let file = name
             .clone()
@@ -486,6 +551,19 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uploads_are_refused_over_the_task_limit_or_on_a_full_disk() {
+        let max = MAX_TASK_ATTACHMENTS_BYTES;
+        let roomy = Some(MIN_FREE_BYTES * 100);
+        assert_eq!(refuse_upload(10, max - 10, roomy), None);
+        assert!(refuse_upload(11, max - 10, roomy).is_some());
+        assert_eq!(refuse_upload(10, 0, Some(MIN_FREE_BYTES + 10)), None);
+        assert!(refuse_upload(10, 0, Some(MIN_FREE_BYTES + 9)).is_some());
+        // An unknown amount of free space refuses nothing.
+        assert_eq!(refuse_upload(10, 0, None), None);
+        assert!(free_bytes(Path::new("/does/not/exist")).is_some_and(|f| f > 0));
+    }
 
     #[test]
     fn media_types() {

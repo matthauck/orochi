@@ -209,10 +209,28 @@ pub async fn prune_snapshots(repo: &Path, task_id: &str) -> Result<usize> {
     Ok(snaps.len())
 }
 
+/// Largest file [`show_file`] reads.
+pub const SHOW_FILE_MAX: u64 = 16 * 1024 * 1024;
+
 /// Contents of `path` at `commit` (`git show <commit>:<path>`, lossy UTF-8).
-/// `Ok(None)` when the commit exists but has no such file; `Err` for any other git failure.
+/// `Ok(None)` when the commit exists but has no such file; [`GitError::TooLarge`] for one over
+/// [`SHOW_FILE_MAX`] bytes; `Err` for any other git failure.
 pub async fn show_file(dir: &Path, commit: &str, path: &str) -> Result<Option<String>> {
-    match run_bytes(dir, &["show", &format!("{commit}:{path}")], &[]).await {
+    let object = format!("{commit}:{path}");
+    // A missing file fails here too; `git show` below then tells it from a bad commit.
+    if let Ok(size) = run(dir, &["cat-file", "-s", &object]).await {
+        let size: u64 = size
+            .parse()
+            .map_err(|_| GitError::Parse(format!("size of {path}: {size:?}")))?;
+        if size > SHOW_FILE_MAX {
+            return Err(GitError::TooLarge {
+                path: path.to_string(),
+                size,
+                limit: SHOW_FILE_MAX,
+            });
+        }
+    }
+    match run_bytes(dir, &["show", &object], &[]).await {
         Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
         Err(e @ crate::error::GitError::Command { .. }) => {
             if succeeds(

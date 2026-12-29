@@ -15,6 +15,8 @@ import NIOHTTP1
 ///
 /// Bytes that arrive while the forward is being opened are appended to the buffer and replayed
 /// with the head, so nothing is lost or reordered. A half-close seen meanwhile is replayed after.
+///
+/// A connection that has not sent a whole head within `headTimeout` is closed.
 final class RouteSniffer: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
@@ -28,12 +30,31 @@ final class RouteSniffer: ChannelInboundHandler {
     private var state = State.sniffing
     private var buffer = ByteBuffer()
     private var sawInputClosed = false
+    private let headTimeout: TimeAmount
+    private var headDeadline: Scheduled<Void>?
     private let openAPI: () -> EventLoopFuture<Channel>
     private let installWeb: (Channel) -> EventLoopFuture<Void>
 
-    init(openAPI: @escaping () -> EventLoopFuture<Channel>, installWeb: @escaping (Channel) -> EventLoopFuture<Void>) {
+    init(
+        headTimeout: TimeAmount, openAPI: @escaping () -> EventLoopFuture<Channel>,
+        installWeb: @escaping (Channel) -> EventLoopFuture<Void>
+    ) {
+        self.headTimeout = headTimeout
         self.openAPI = openAPI
         self.installWeb = installWeb
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        let bound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
+        headDeadline = context.eventLoop.scheduleTask(in: headTimeout) {
+            let (sniffer, context) = bound.value
+            if sniffer.state == .sniffing { sniffer.abort(context) }
+        }
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        headDeadline?.cancel()
+        headDeadline = nil
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -64,6 +85,7 @@ final class RouteSniffer: ChannelInboundHandler {
 
     func channelInactive(context: ChannelHandlerContext) {
         state = .closed
+        headDeadline?.cancel()
         context.fireChannelInactive()
     }
 
@@ -93,6 +115,7 @@ final class RouteSniffer: ChannelInboundHandler {
 
     private func route(_ context: ChannelHandlerContext, headLength: Int) {
         state = .deciding
+        headDeadline?.cancel()
         let head = buffer.getBytes(at: buffer.readerIndex, length: headLength) ?? []
         let bound = NIOLoopBound(context, eventLoop: context.eventLoop)
         let finish: (Result<Void, Error>) -> Void = { [self] result in

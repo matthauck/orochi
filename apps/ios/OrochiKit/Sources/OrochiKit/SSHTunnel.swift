@@ -44,6 +44,11 @@ public final class SSHTunnel: @unchecked Sendable {
     private var _onDrop: (@Sendable (TunnelError) -> Void)?
 
     private static let stepTimeout: Int64 = 15
+    /// Most connections the local listener holds at once; more are closed as they arrive. The
+    /// web client uses a handful, and every app on the device can reach the port.
+    var maxConnections = 128
+    /// How long a connection may take to send its request head (web root only).
+    var headTimeout: TimeAmount = .seconds(60)
     private static let steps = 4
 
     /// `webRoot`: a directory holding the web client (index.html, assets). When set, the local
@@ -238,10 +243,17 @@ public final class SSHTunnel: @unchecked Sendable {
     private func listen(parent: Channel, loop: EventLoop) async throws -> Channel {
         let daemonPort = profile.daemonPort
         let webRoot = self.webRoot
+        let headTimeout = self.headTimeout
+        let slots = ConnectionSlots(limit: maxConnections)
         let bootstrap = ServerBootstrap(group: loop, childGroup: loop)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelInitializer { inbound in
+                // A failed initializer closes the connection.
+                guard slots.take() else {
+                    return inbound.eventLoop.makeFailedFuture(TunnelError.closed)
+                }
+                inbound.closeFuture.whenComplete { _ in slots.release() }
                 let open: () -> EventLoopFuture<Channel> = {
                     Self.openForward(parent: parent, inbound: inbound, daemonPort: daemonPort)
                 }
@@ -253,6 +265,7 @@ public final class SSHTunnel: @unchecked Sendable {
                 return inbound.eventLoop.makeCompletedFuture {
                     try inbound.pipeline.syncOperations.addHandler(
                         RouteSniffer(
+                            headTimeout: headTimeout,
                             openAPI: open,
                             installWeb: { channel in
                                 channel.pipeline.configureHTTPServerPipeline().flatMapThrowing {
@@ -385,5 +398,28 @@ public final class SSHTunnel: @unchecked Sendable {
     private static func clip(_ s: String) -> String {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.utf8.count <= 2048 ? t : String(decoding: t.utf8.prefix(2048), as: UTF8.self) + "..."
+    }
+}
+
+/// The listener's connection count.
+private final class ConnectionSlots: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard used < limit else { return false }
+        used += 1
+        return true
+    }
+
+    func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        used -= 1
     }
 }

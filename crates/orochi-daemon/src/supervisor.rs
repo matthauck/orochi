@@ -127,6 +127,8 @@ pub struct SessionHandle {
     /// The harness runs none of the repo's own Claude hooks (`HarnessCapabilities::stop_hook`
     /// is false), so the daemon does ([`crate::repo_hooks`]).
     repo_hooks: bool,
+    /// Launched in `bypassPermissions`: stopped if a config reload no longer allows it.
+    bypass: bool,
     /// Launched as for an untrusted checkout ([`crate::trust`]). One launched trusted whose
     /// task turns untrusted is restarted before it gets anything more.
     pub(crate) untrusted: bool,
@@ -390,6 +392,7 @@ impl AppState {
         }
         spec.untrusted_workspace = untrusted;
         let (mode, model, effort) = self.session_settings(task)?;
+        let bypass = mode == orochi_core::settings::BYPASS_MODE;
         spec.permission_mode = mode;
         // The session's backend was fixed by the task's first session. If the effective model
         // now belongs to another vendor (the config's default changed), use the backend's own
@@ -459,6 +462,24 @@ impl AppState {
             )
             .await,
         );
+        // The first prompt passes the repo's `UserPromptSubmit` hooks like any typed message,
+        // for a harness that runs none. A refused one fails the start, so the task does not
+        // look as if it were working on it.
+        let hooks_ours = self
+            .harness_for(&session.harness)
+            .map(|h| !h.capabilities().stop_hook)
+            .unwrap_or(false);
+        if let Some(prompt) = initial_prompt.as_deref().filter(|_| hooks_ours) {
+            if let Some(why) = self.hook_refusal(&task.id, &session.id, prompt).await {
+                self.withdraw_entries(
+                    &task.id,
+                    vec![(1, prompt.to_string())],
+                    WithdrawReason::Withdraw,
+                )
+                .await;
+                return Err(ApiError::BadRequest(why));
+            }
+        }
         // Its own cgroup scope on Linux ([`crate::cgroups`]); a tmux session's outlives us.
         let kind = if session.harness == orochi_harness::tmux::HARNESS_NAME {
             crate::cgroups::ScopeKind::Tmux
@@ -508,6 +529,7 @@ impl AppState {
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
             closed: AtomicBool::new(false),
+            bypass,
             untrusted,
             repo_hooks: self
                 .harness_for(&session.harness)
@@ -1115,6 +1137,7 @@ impl AppState {
         }
         self.check_still_wanted(task_id, &shown)?;
         // Messages queued during activation go first (their waiter may not have run yet).
+        self.refuse_pre_held(task_id, &handle).await;
         self.adopt_pre_held(task_id, &handle);
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
         // keep the order); delivered when the turn ends.
@@ -1220,10 +1243,19 @@ impl AppState {
         if !handle.repo_hooks {
             return None;
         }
+        self.hook_refusal(task_id, &handle.session_id, text).await
+    }
+
+    async fn hook_refusal(
+        &self,
+        task_id: &TaskId,
+        session_id: &SessionId,
+        text: &str,
+    ) -> Option<String> {
         let d = self
             .run_repo_hook(
                 task_id,
-                &handle.session_id,
+                session_id,
                 "UserPromptSubmit",
                 json!({"prompt": text}),
             )
@@ -1489,6 +1521,7 @@ impl AppState {
         Box::pin(async move {
             match self.ensure_session(&task_id).await {
                 Ok(handle) => {
+                    self.refuse_pre_held(&task_id, &handle).await;
                     if self.adopt_pre_held(&task_id, &handle)
                         && !handle.running()
                         && !self.is_draining()
@@ -1508,6 +1541,50 @@ impl AppState {
                 }
             }
         })
+    }
+
+    /// Withdraw the messages typed while `task_id` was activating (there was no session to ask
+    /// then) that the repo's `UserPromptSubmit` hooks refuse, with a note saying why. Each
+    /// stays in `pre_held` until judged, so a concurrent sender judges it too rather than get
+    /// ahead of it.
+    async fn refuse_pre_held(&self, task_id: &TaskId, handle: &SessionHandle) {
+        if !handle.repo_hooks {
+            return;
+        }
+        let items = lock(&self.pre_held)
+            .get(task_id)
+            .cloned()
+            .unwrap_or_default();
+        for (seq, text) in items {
+            // Recorded before any session existed, and typed by the user.
+            let unchecked = matches!(
+                self.store.get_transcript_entry(task_id, seq).await,
+                Ok(Some(TranscriptEntry {
+                    session_id: None,
+                    kind: TranscriptKind::UserMessage {
+                        notice: None,
+                        from_task: None,
+                        ..
+                    },
+                    ..
+                }))
+            );
+            if !unchecked {
+                continue;
+            }
+            let Some(why) = self.prompt_refusal(task_id, handle, &text).await else {
+                continue;
+            };
+            let taken = lock(&self.pre_held).get_mut(task_id).and_then(|l| {
+                let i = l.iter().position(|(s, _)| *s == seq)?;
+                Some(l.remove(i))
+            });
+            let Some(item) = taken else { continue };
+            self.withdraw_entries(task_id, vec![item], WithdrawReason::Withdraw)
+                .await;
+            self.system_note(task_id, Some(&handle.session_id), SystemLevel::Warning, why)
+                .await;
+        }
     }
 
     /// Move messages queued while `task_id` was activating to the front of `handle`'s held
@@ -1849,6 +1926,31 @@ impl AppState {
         {
             tracing::warn!(session = %handle.session_id, "session shutdown timed out");
         }
+    }
+
+    /// Stop every session running in `bypassPermissions`, mid-turn or not: the config no
+    /// longer allows it. Starting one again is refused until its task has another mode.
+    pub(crate) async fn stop_bypass_sessions(&self) {
+        // A spawn that read the old config holds this lock until its session is registered.
+        drop(self.spawn_lock.lock().await);
+        let handles: Vec<_> = lock(&self.sessions)
+            .values()
+            .filter(|h| h.bypass)
+            .cloned()
+            .collect();
+        futures::future::join_all(handles.iter().map(|h| async move {
+            self.system_note(
+                &h.task_id,
+                Some(&h.session_id),
+                SystemLevel::Warning,
+                "The config no longer allows bypassPermissions, so this session was stopped. \
+                 Choose another permission mode to go on."
+                    .to_string(),
+            )
+            .await;
+            self.shutdown_session(h, ExitMode::Done).await;
+        }))
+        .await;
     }
 
     /// Reap sessions idle longer than `idle` (process goes away; state stays resumable).

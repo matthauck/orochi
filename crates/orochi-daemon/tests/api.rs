@@ -489,6 +489,19 @@ async fn repo_add_duplicate_and_discover() {
     assert_eq!(v["imported"].as_array().unwrap().len(), 0);
 }
 
+#[tokio::test]
+async fn an_oversized_pool_is_refused() {
+    let e = setup().await;
+    let remote = e.remote.display().to_string();
+    let (st, v) = e
+        .post("/api/repos", json!({"remote_url": remote, "pool_size": 65}))
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("at most 64"), "{v}");
+    let (_, list) = e.get("/api/repos").await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}
+
 /// A remote `<base>/<owner>/proj` (host `local`, owner `<owner>`).
 fn make_owned_remote(base: &Path, owner: &str) -> PathBuf {
     let dir = base.join(format!("{owner}-tmp"));
@@ -2090,6 +2103,15 @@ async fn comments_flow() {
         let (st, r) = e.post(&base, b).await;
         assert_eq!(st, 400, "{r}");
     }
+    let huge = vec!["x"; 10_001];
+    let (st, r) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("code.txt", 1, 10_001, "new"), "quote": huge, "body": "b"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{r}");
+    assert!(r.to_string().contains("at most 10000 lines"), "{r}");
     let (st, _) = e
         .post(
             &base,
@@ -3344,6 +3366,87 @@ async fn agents_list_and_message_related_tasks() {
     )
     .await;
     assert!(found(&v).is_empty(), "{v}");
+}
+
+#[tokio::test]
+async fn only_the_starter_or_the_user_makes_a_parent_whose_word_is_the_users() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let starter = id_of(&e.new_task(&rid, "starter").await);
+    let other = id_of(&e.new_task(&rid, "other").await);
+    e.wait_turns(&starter, 1).await;
+    e.wait_turns(&other, 1).await;
+    let call = |path: &'static str, task: String, body: Value| {
+        let e = &e;
+        async move {
+            let session = e
+                .store
+                .latest_session_for_task(&TaskId(task))
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = body;
+            body["session_id"] = json!(session.id);
+            let r = e
+                .http
+                .post(format!("{}{path}", e.base))
+                .bearer_auth(e.state.session_token_for_test(&session.id))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status().as_u16();
+            (status, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (st, v) = call(
+        "/internal/spawn-task",
+        starter.clone(),
+        json!({"prompt": "work"}),
+    )
+    .await;
+    assert_eq!(st, 201, "{v}");
+    let child = v["task_id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    // The header of the message `from` sends the child.
+    let mut turns = 1;
+    let mut header = |from: String| {
+        turns += 1;
+        let (call, child, e) = (&call, child.clone(), &e);
+        async move {
+            let body = json!({"task_id": child, "message": "do it"});
+            let (st, v) = call("/internal/message-task", from, body).await;
+            assert_eq!(st, 200, "{v}");
+            e.wait_turns(&child, turns).await;
+            let users = transcript_users(e, &child).await;
+            let text = users.last().unwrap()["text"].as_str().unwrap();
+            text.split_once("]\n\n").unwrap().0.to_string()
+        }
+    };
+    assert!(header(starter.clone())
+        .await
+        .contains("), your parent task."));
+
+    // Another task grouping the child under itself does not get its word taken as mine.
+    let group = json!({"task_id": child, "parent": "me"});
+    let (st, v) = call("/internal/set-parent", other.clone(), group).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(header(other.clone())
+        .await
+        .contains("), another orochi task."));
+    // Back under its starter, the starter's does again.
+    let back = json!({"task_id": child, "parent": starter});
+    let (st, _) = call("/internal/set-parent", other.clone(), back).await;
+    assert_eq!(st, 200);
+    assert!(header(starter.clone())
+        .await
+        .contains("), your parent task."));
+    // And where I group it, that parent's does.
+    let (st, v) = patch_task(&e, &child, json!({"parent_id": other})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(header(other.clone()).await.contains("), your parent task."));
 }
 
 #[tokio::test]
@@ -6586,6 +6689,50 @@ async fn config_reload_applies_new_values_and_rejects_bad_toml() {
 }
 
 #[tokio::test]
+async fn disallowing_bypass_permissions_stops_the_sessions_in_that_mode() {
+    let e = setup_with(FakeHarness::scripted(vec![working_turn()]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let path = e._tmp.path().join("cfg/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let base = format!(
+        "repos_root = {:?}\ndata_dir = {:?}\npool_size = 2\nbranch_prefix = \"tester\"\n",
+        e._tmp.path().join("src"),
+        e._tmp.path().join("data")
+    );
+    std::fs::write(&path, format!("{base}allow_bypass_permissions = true\n")).unwrap();
+    e.state.set_config(Config::load(&path).unwrap());
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "go", "permission_mode": "bypassPermissions"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    // "running" shows before the session exists: wait for the prompt to reach it.
+    wait_for("the turn", || async { !e.fake.sent().is_empty() }).await;
+    assert_eq!(e.fake.specs()[0].permission_mode, "bypassPermissions");
+
+    std::fs::write(&path, &base).unwrap();
+    let (st, r) = e.post("/api/config/reload", json!({})).await;
+    assert_eq!(st, 200, "{r}");
+    wait_for("stopped", || async {
+        e.task(&tid).await["agent_state"] == "stopped"
+    })
+    .await;
+    // It does not come back in that mode.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("bypassPermissions"), "{v}");
+}
+
+#[tokio::test]
 async fn output_after_an_interrupt_marks_the_task_running_again() {
     // claude keeps working after the interrupt's `result` (e.g. it runs a message that was
     // already on its stdin): no sub-work was ever seen, yet the task must show as running.
@@ -6719,6 +6866,22 @@ impl Env {
         let st = r.status().as_u16();
         (st, r.json().await.unwrap_or(Value::Null))
     }
+}
+
+#[tokio::test]
+async fn a_task_holds_only_so_many_bytes_of_attachments() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let dir = e.state.info.data_dir.join("attachments").join(&tid);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Sparse: its length counts, the disk does not fill.
+    std::fs::File::create(dir.join("earlier.bin"))
+        .unwrap()
+        .set_len(2 * 1024 * 1024 * 1024)
+        .unwrap();
+    let (st, v) = e.upload(&tid, "text/plain", b"one more".to_vec()).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("2 GB per task"), "{v}");
 }
 
 #[tokio::test]
@@ -10478,6 +10641,26 @@ async fn repo_hooks_task(
     events: &[&str],
     untrusted: bool,
 ) -> (Env, FakeHarness, String, PathBuf, PathBuf) {
+    let (e, fake, rid, marks, main) =
+        repo_hooks_repo(caps_stop_hook, model, events, untrusted).await;
+    let mut body = json!({"repo_id": rid, "prompt": "hi"});
+    if let Some(m) = model {
+        body["model"] = json!(m);
+    }
+    let (st, t) = e.post("/api/tasks", body).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("first turn sent", || async { !fake.sent().is_empty() }).await;
+    (e, fake, tid, marks, main)
+}
+
+/// The repo [`repo_hooks_task`] starts its task in, with no task yet.
+async fn repo_hooks_repo(
+    caps_stop_hook: bool,
+    model: Option<&str>,
+    events: &[&str],
+    untrusted: bool,
+) -> (Env, FakeHarness, String, PathBuf, PathBuf) {
     let e = setup().await;
     let fake = FakeHarness::scripted(vec![vec![]; 3]).with_capabilities(HarnessCapabilities {
         stop_hook: caps_stop_hook,
@@ -10508,15 +10691,7 @@ async fn repo_hooks_task(
             .await
             .unwrap();
     }
-    let mut body = json!({"repo_id": rid, "prompt": "hi"});
-    if let Some(m) = model {
-        body["model"] = json!(m);
-    }
-    let (st, t) = e.post("/api/tasks", body).await;
-    assert_eq!(st, 201, "{t}");
-    let tid = t["id"].as_str().unwrap().to_string();
-    wait_for("first turn sent", || async { !fake.sent().is_empty() }).await;
-    (e, fake, tid, marks, main)
+    (e, fake, rid, marks, main)
 }
 
 fn commit_settings(repo: &Path, settings: &Value) {
@@ -10666,6 +10841,66 @@ async fn a_user_prompt_submit_hook_can_block_a_codex_message() {
     let p = read_json(&marks.join("prompt.json"));
     assert_eq!(p["hook_event_name"], "UserPromptSubmit");
     assert_eq!(p["prompt"], "something fine");
+}
+
+#[tokio::test]
+async fn a_user_prompt_submit_hook_can_block_a_codex_tasks_first_prompt() {
+    let (e, codex, rid, _, _) =
+        repo_hooks_repo(false, Some("gpt-5.5"), &["UserPromptSubmit"], false).await;
+    let body = json!({"repo_id": rid, "prompt": "do the forbidden thing", "model": "gpt-5.5"});
+    let (st, t) = e.post("/api/tasks", body).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("errored", || async {
+        e.task(&tid).await["agent_state"] == "errored"
+    })
+    .await;
+    assert!(codex.sent().is_empty(), "{:?}", codex.sent());
+    let users = transcript_users(&e, &tid).await;
+    assert_eq!(users[0]["withdrawn"], true, "{users:?}");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(tr.to_string().contains("no forbidden words"), "{tr}");
+
+    // The task still takes a prompt the hooks let through.
+    let url = format!("/api/tasks/{tid}/messages");
+    let (st, v) = e.post(&url, json!({"text": "something fine"})).await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("sent", || async { codex.sent() == ["something fine"] }).await;
+}
+
+#[tokio::test]
+async fn a_user_prompt_submit_hook_checks_messages_queued_while_starting() {
+    let (e, codex, rid, _, _) =
+        repo_hooks_repo(false, Some("gpt-5.5"), &["UserPromptSubmit"], false).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+    let body = json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5", "worktree": true});
+    let (st, t) = e.post("/api/tasks", body).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let url = format!("/api/tasks/{tid}/messages");
+    for text in ["do the forbidden thing", "then this"] {
+        let (st, v) = e.post(&url, json!({"text": text})).await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["queued"], true, "{v}");
+    }
+    gate.add_permits(1);
+    wait_for("the refused one is withdrawn", || async {
+        transcript_users(&e, &tid)
+            .await
+            .iter()
+            .any(|u| u["text"] == "do the forbidden thing" && u["withdrawn"] == true)
+    })
+    .await;
+    wait_for("first turn sent", || async { !codex.sent().is_empty() }).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "ok\norochi-status: idle \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("the other is delivered", || async {
+        codex.sent() == ["hi", "then this"]
+    })
+    .await;
 }
 
 /// A scheduled message passes the same hook as one sent now, both when it is sent early and

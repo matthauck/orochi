@@ -454,6 +454,7 @@ impl AppState {
         let parent = target
             .parent()
             .ok_or_else(|| ApiError::BadRequest(format!("{} has no parent", target.display())))?;
+        let repos_root = self.repos_root();
         let created = first_missing(parent);
         let target_was_empty_dir = target.is_dir();
         let undo_dirs = || {
@@ -471,7 +472,14 @@ impl AppState {
                     ApiError::BadRequest(format!("cannot replace {}: {e}", target.display()))
                 })?;
             }
-            std::fs::rename(&old_root, target).map_err(|e| {
+            // Checked again here: `check_move_target` ran before the awaits since.
+            let dst = crate::repos::within_root(&repos_root, target).ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "{} is no longer inside repos_root",
+                    target.display()
+                ))
+            })?;
+            std::fs::rename(&old_root, &dst).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::CrossesDevices {
                     ApiError::BadRequest(format!(
                         "{} is on another filesystem than {}; orochi only renames, it does not copy a repo across devices",

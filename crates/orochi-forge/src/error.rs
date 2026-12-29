@@ -26,11 +26,14 @@ pub enum ForgeError {
 }
 
 impl ForgeError {
-    /// The PR (or its whole repo) no longer exists or is no longer visible: REST 404/410, or
+    /// The PR (or its whole repo) no longer exists or is no longer visible: REST 404/410, a
+    /// redirect that was not followed (the repo has moved, see `GitHubForge`), or
     /// GraphQL `NOT_FOUND` / "Could not resolve to a Repository/PullRequest".
     pub fn is_not_found(&self) -> bool {
         match self {
-            ForgeError::Status { status, .. } => matches!(status, 404 | 410),
+            ForgeError::Status { status, .. } => {
+                matches!(status, 301 | 302 | 307 | 308 | 404 | 410)
+            }
             ForgeError::Graphql(m) => {
                 m.contains("NOT_FOUND") || m.contains("Could not resolve to a")
             }

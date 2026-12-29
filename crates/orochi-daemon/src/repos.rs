@@ -7,7 +7,7 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
-use orochi_core::config::ReposLayout;
+use orochi_core::config::{ReposLayout, MAX_POOL_SIZE};
 use orochi_core::{
     now, redact_url_userinfo, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState,
     StartPhase,
@@ -191,6 +191,11 @@ impl AppState {
             return Err(ApiError::BadRequest("remote_url must not be empty".into()));
         }
         self.check_remote_not_excluded(remote_url)?;
+        if let Some(p) = pool_size.filter(|p| *p > MAX_POOL_SIZE) {
+            return Err(ApiError::BadRequest(format!(
+                "pool_size {p} is too large; at most {MAX_POOL_SIZE}"
+            )));
+        }
         let layout = self.plan_layout(remote_url).await?;
         let existing = match self.store.find_repo_by_remote(remote_url).await? {
             Some(r) => Some(r),
@@ -244,7 +249,9 @@ impl AppState {
                 layout.root_path.display()
             )));
         }
-        let pool = pool_size.unwrap_or(self.config().pool_size).max(1);
+        let pool = pool_size
+            .unwrap_or(self.config().pool_size)
+            .clamp(1, MAX_POOL_SIZE);
         let repo = Repo {
             id: RepoId::new(),
             name: layout.name.clone(),
@@ -326,7 +333,7 @@ impl AppState {
             ));
         }
         let root_path = &repo.root_path;
-        let pool = repo.pool_size.max(1);
+        let pool = repo.pool_size.clamp(1, MAX_POOL_SIZE);
         if orochi_git::is_complete_layout(root_path) && root_path.join(".bare").is_dir() {
             let spec = orochi_git::parse_remote_url(&repo.remote_url).map_err(|e| e.to_string())?;
             let mut info = RepoInfo::load(root_path, &spec)
@@ -525,7 +532,15 @@ impl AppState {
         }
         let mut deleted_files = false;
         if opts.delete_files && repo.root_path.exists() {
-            match tokio::fs::remove_dir_all(&repo.root_path).await {
+            // Checked again here: the check above was made before the awaits since.
+            let (root, path) = (root.clone(), repo.root_path.clone());
+            let removed = tokio::task::spawn_blocking(move || match within_root(&root, &path) {
+                Some(p) => std::fs::remove_dir_all(p),
+                None => Err(std::io::Error::other("it is no longer inside repos_root")),
+            })
+            .await
+            .map_err(ApiError::internal)?;
+            match removed {
                 Ok(()) => deleted_files = true,
                 Err(e) => tracing::warn!(path = %repo.root_path.display(), error = %e,
                     "deleting the repo's files failed"),
@@ -650,7 +665,12 @@ impl AppState {
                 already += 1;
                 continue;
             }
-            let pool = info.config.pool_size.max(info.slots.len() as u32);
+            // Slots already on disk count as they are; no more than the limit are created.
+            let pool = info
+                .config
+                .pool_size
+                .min(MAX_POOL_SIZE)
+                .max(info.slots.len() as u32);
             let (repo, _) = self.persist_repo(&info, pool).await?;
             imported.push(repo);
         }
@@ -666,5 +686,45 @@ fn fresh_clone() -> RepoClone {
         percent: None,
         error: None,
         started_at: now(),
+    }
+}
+
+/// `p` with its parent directory resolved, if that is `root` or inside it and `p` is not `root`
+/// itself. Act on the result at once, with no await in between: an earlier check says nothing
+/// about what a path component points at now. A symlink at `p` is not followed.
+pub(crate) fn within_root(root: &Path, p: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let parent = std::fs::canonicalize(p.parent()?).ok()?;
+    let out = parent.join(p.file_name()?);
+    (parent.starts_with(&root) && out != root).then_some(out)
+}
+
+#[cfg(test)]
+mod within_tests {
+    use super::*;
+
+    #[test]
+    fn within_root_resolves_symlinked_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, outside) = (tmp.path().join("root"), tmp.path().join("outside"));
+        std::fs::create_dir_all(root.join("a/repo")).unwrap();
+        std::fs::create_dir_all(outside.join("repo")).unwrap();
+        let real = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(
+            within_root(&root, &root.join("a/repo")),
+            Some(real.join("a/repo"))
+        );
+        assert_eq!(within_root(&root, &root), None);
+        assert_eq!(within_root(&root, &outside.join("repo")), None);
+        // A parent swapped for a link leading out.
+        std::fs::rename(root.join("a"), root.join("old-a")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("a")).unwrap();
+        assert_eq!(within_root(&root, &root.join("a/repo")), None);
+        // A link at the path itself is named, not followed.
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        assert_eq!(
+            within_root(&root, &root.join("link")),
+            Some(real.join("link"))
+        );
     }
 }

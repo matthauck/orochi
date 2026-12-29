@@ -174,6 +174,7 @@ impl AppState {
                                     // unknown event always refreshes); named for the API log.
                                     event: "ci_status wait".into(),
                                     action: String::new(),
+                                    repeated: false,
                                 },
                             );
                         }

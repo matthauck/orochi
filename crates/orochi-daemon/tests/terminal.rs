@@ -428,3 +428,25 @@ async fn a_mobile_client_gets_no_terminal() {
     let (_sock, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     assert_eq!(e.state.open_terminal_count(), 1);
 }
+
+#[tokio::test]
+async fn open_terminals_are_limited() {
+    let e = setup(|_| {}).await;
+    e.state
+        .terminal_limit
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let repo = e.repo().await;
+    let (first, _) = e.task(&repo).await;
+    let (second, _) = e.task(&repo).await;
+    drop(e.ws(&first).await);
+    // Disconnecting closes nothing, so the place is still taken.
+    let refused = e.ws_refused(&second, &format!("?token={TOKEN}")).await;
+    assert!(refused.contains("409"), "{refused}");
+    assert_eq!(e.state.open_terminal_count(), 1);
+    // The terminal that is open can still be reached.
+    drop(e.ws(&first).await);
+    let (st, v) = e.archive(&first, json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let _ws = e.ws(&second).await;
+    assert_eq!(e.state.open_terminal_count(), 1);
+}

@@ -883,3 +883,41 @@ async fn missing_key_file_is_a_config_error() {
     assert_eq!(e.octobot().state, OctobotState::Disconnected);
     assert!(e.octobot().last_error.unwrap().contains("key_file"));
 }
+
+#[tokio::test]
+async fn hints_past_the_queue_limit_are_covered_by_one_full_refetch() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    // Long enough that no queued refresh leaves the queue while the hints come in.
+    e.rt.set_timing(Timing {
+        min_interval: Duration::ZERO,
+        fallback_window: Duration::from_secs(30),
+        refresh_quiet: Duration::from_secs(2),
+        refresh_max_wait: Duration::from_secs(3),
+        ..Timing::default()
+    });
+    e.forge.inner.set_pr(pr("acme", 1));
+    e.state.poll_forge(&e.rt).await;
+    let (full, details) = (e.full(), e.details());
+    // A change GitHub does not date: only a forced refetch sees it.
+    let title = "retitled";
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.title = title.into();
+    });
+    // Fill the queue with comments on PRs nothing tracks, then hint the mirrored one.
+    for n in 1000..2000 {
+        e.change_action("acme", n, Kind::IssueComment, "created");
+    }
+    e.change("acme", 1, Kind::PullRequest);
+    wait_for("the overflowed PR to be refetched", || async {
+        e.state
+            .store
+            .get_pr(&PrKey::new(&e.rt.cfg.id, "acme", "r", 1))
+            .await
+            .unwrap()
+            .title
+            == title
+    })
+    .await;
+    assert_eq!(e.full(), full + 1, "one poll covers what did not fit");
+    assert_eq!(e.details(), details + 1);
+}

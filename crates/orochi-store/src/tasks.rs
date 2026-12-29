@@ -451,6 +451,28 @@ impl Store {
         })
     }
 
+    /// The task whose direction reaches `id` as the user's, if it is also its parent.
+    pub async fn task_delegator(&self, id: &TaskId) -> Result<Option<TaskId>> {
+        let row = sqlx::query("SELECT delegated_by FROM tasks WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))?;
+        Ok(row
+            .try_get::<Option<String>, _>("delegated_by")?
+            .map(TaskId))
+    }
+
+    /// See [`Self::task_delegator`].
+    pub async fn set_task_delegator(&self, id: &TaskId, by: Option<&TaskId>) -> Result<()> {
+        sqlx::query("UPDATE tasks SET delegated_by = ?1 WHERE id = ?2")
+            .bind(by.map(TaskId::as_str))
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Record that the task's checkout was made from the head of PR `number`. The first PR
     /// stays: a later one does not change what was checked out before.
     pub async fn set_checkout_pr(&self, id: &TaskId, number: u64) -> Result<()> {

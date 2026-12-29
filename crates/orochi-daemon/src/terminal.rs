@@ -32,6 +32,9 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 const CHANNEL: usize = 1024;
 pub const DEFAULT_COLS: u16 = 100;
 pub const DEFAULT_ROWS: u16 = 30;
+/// Most terminals open at once. Each is a shell and a pty (macOS has 511 of those in all), and
+/// they stay open when their clients disconnect.
+pub(crate) const MAX_TERMINALS: usize = 100;
 
 /// A process running on a task's terminal besides its shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -373,6 +376,14 @@ impl AppState {
             return Ok((t, false));
         }
         let task = self.task_not_done(task_id).await?;
+        let limit = self
+            .terminal_limit
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if self.open_terminal_count() >= limit {
+            return Err(ApiError::Conflict(format!(
+                "{limit} terminals are already open; close one (exit its shell) or archive its task"
+            )));
+        }
         let cwd = self.terminal_cwd(&task).await?;
         let shell = self.user_env.shell();
         let base = self.user_env.get().await;

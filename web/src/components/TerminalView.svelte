@@ -131,7 +131,7 @@
       retry += opened ? 1 : 2;
       if (retry > 6) {
         status = 'error';
-        message = 'Could not open the terminal (the task may be done, or [shell] enabled = false). Click to retry.';
+        message = 'Could not open the terminal (the task may be done, [shell] enabled = false, or 100 terminals are already open). Click to retry.';
         return;
       }
       status = 'connecting';

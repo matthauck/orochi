@@ -118,11 +118,13 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
     "api_not_modified": 150,            // of those, conditional requests answered 304 (no rate-limit cost)
     "hints": 300,                       // change hints received (octobot + webhooks), per PR named
     "hints_coalesced": 240,             // folded into a refresh already waiting for the PR to go quiet
-    "hints_ignored": 20,                // actions that change nothing the inbox or rules look at (labels, assignees, ...): PR only marked dirty
+    "hints_ignored": 20,                // actions that change nothing the inbox or rules look at (labels, assignees, ...) and webhook deliveries received before: PR only marked dirty
     "hints_deferred": 5,                // PR nothing depends on now: marked dirty instead of refetched
     "dirty_prs": 3                      // PRs marked dirty right now
   }
 }
+At most 1000 PRs per daemon wait for a refresh at a time. Hints for further PRs are not dropped: once the quiet period has passed, one poll refetches every open mirrored PR of that forge (they count as `hints_coalesced`).
+
 A single-PR refetch costs six requests (pull, reviews, conversation comments, GraphQL review threads plus `reviewDecision`, check runs, commit statuses); the REST ones are conditional (`If-None-Match`, an in-memory ETag cache that is not persisted), so an unchanged PR mostly costs `304`s.
 
 `review_state` uses GitHub's own `reviewDecision` (GraphQL, fetched with the review threads) when the repo reports one: it applies dismissals ("dismiss stale approvals" on push, manual dismissal), CODEOWNERS and required-review counts like the PR page. `review_required` maps to `none`. Without one (no review requirement) it is derived from the reviews as before.
@@ -308,7 +310,7 @@ exclude_owners = ["some-org"]    # case-insensitive owner/org logins; default []
                                # Setting it replaces the default; [] is allowed (no exclusion).
 ```
 
-`exclude_owners` is enforced below everything else (`orochi-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
+`exclude_owners` is enforced below everything else (`orochi-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. Because a renamed or transferred repo still answers under its old name, a forge with excluded owners follows no HTTP redirect (such a PR counts as gone from that name) and reads a PR over REST before asking GraphQL about it. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
 
 ```toml
 [notifications]

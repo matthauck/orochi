@@ -1521,11 +1521,25 @@ async fn signed_webhook_triggers_targeted_repoll_and_unsigned_is_rejected() {
     );
 
     // A valid delivery re-polls PR #1 right away (no full poll cycle).
-    assert_eq!(send(Some(good), "check_run", "/webhook/github").await, 202);
+    assert_eq!(
+        send(Some(good.clone()), "check_run", "/webhook/github").await,
+        202
+    );
     wait_for("ci to turn green via webhook", || async {
         ci(&e).await == "success"
     })
     .await;
+
+    // The same delivery sent again, in another spelling, only marks the PR.
+    let ignored = || async {
+        let (st, v) = e.get("/api/forge/status").await;
+        assert_eq!(st, 200, "{v}");
+        v[0]["activity"]["hints_ignored"].as_u64().unwrap()
+    };
+    assert_eq!(ignored().await, 0);
+    let upper = format!("sha256={}", good["sha256=".len()..].to_ascii_uppercase());
+    assert_eq!(send(Some(upper), "check_run", "/webhook/github").await, 202);
+    assert_eq!(ignored().await, 1);
 }
 
 /// Forge wrapper with a scripted ETag cache, to observe persistence across a "restart".
