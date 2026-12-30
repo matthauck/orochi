@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { transcriptCtl } from '../lib/transcriptwindow';
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
@@ -105,7 +106,9 @@
       setTab('transcript');
       await tick();
     }
-    const el = document.querySelector<HTMLElement>('[data-scroll] [data-subwork="running"]') ?? document.querySelector<HTMLElement>('[data-scroll] .activity');
+    const running = () => document.querySelector<HTMLElement>('[data-scroll] [data-subwork="running"]');
+    if (!running() && task.activity?.background.some((w) => w.status === 'running')) await transcriptCtl.showAll?.();
+    const el = running() ?? document.querySelector<HTMLElement>('[data-scroll] .activity');
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el?.classList.add('flash');
     setTimeout(() => el?.classList.remove('flash'), 1400);

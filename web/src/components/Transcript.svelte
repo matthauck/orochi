@@ -9,7 +9,7 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { backgroundTask, decide, forkTask, killShell, navigate, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { backgroundTask, decide, diffNav, forkTask, killShell, navigate, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
@@ -33,6 +33,7 @@
   import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
   import { subagentEntries } from '../lib/subagents';
   import { statsText, turnEnds } from '../lib/turnlabel';
+  import { WINDOW_STEP, transcriptCtl, windowStart } from '../lib/transcriptwindow';
   import { KIDS_SHOWN, editPreviews, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -162,6 +163,44 @@
   let scroller: HTMLElement | undefined = $state();
   let stick = true;
 
+  // Only the newest blocks are drawn (transcriptwindow.ts). Find searches the DOM, so it draws them all.
+  let firstDrawn: number | null = null;
+  let redraw = $state(0);
+  const finding = $derived(diffNav.find.open && !!diffNav.find.query.trim());
+  const start = $derived.by(() => {
+    void redraw;
+    // Until the first entries arrive there is nothing to place the window by.
+    if (!blocks.length) return 0;
+    firstDrawn = finding ? 0 : windowStart(firstDrawn, blocks.length, stick);
+    // A folded run is drawn at its first block: never start inside one.
+    return runOf.get(firstDrawn)?.start ?? firstDrawn;
+  });
+  const drawn = $derived(start ? blocks.slice(start) : blocks);
+  let col: HTMLElement | undefined = $state();
+  let growing = false;
+  /** Draw from block `to` on, keeping what is on screen where it is. */
+  async function drawFrom(to: number) {
+    if (growing || start === 0) return;
+    growing = true;
+    stick = false;
+    const anchor = col?.querySelector('.earlier')?.nextElementSibling;
+    const before = anchor?.getBoundingClientRect().top ?? 0;
+    firstDrawn = Math.max(0, to);
+    redraw++;
+    await tick();
+    if (scroller && anchor?.isConnected) {
+      scroller.scrollTop += anchor.getBoundingClientRect().top - before;
+      lastTop = scroller.scrollTop;
+    }
+    growing = false;
+  }
+  const showEarlier = () => drawFrom(start - WINDOW_STEP);
+  $effect(() => {
+    const showAll = () => drawFrom(0);
+    transcriptCtl.showAll = showAll;
+    return () => { if (transcriptCtl.showAll === showAll) transcriptCtl.showAll = null; };
+  });
+
   // Follow only while the user stays at the bottom: any scroll up releases it at once (no
   // 80px slack that yanks you back on the next streamed chunk); reaching the bottom re-arms it.
   let lastTop = 0;
@@ -172,6 +211,7 @@
     if (top < lastTop - 1) stick = gap < 4;
     else if (gap < 24) stick = true;
     lastTop = top;
+    if (!stick && start > 0 && top < scroller.clientHeight) void showEarlier();
   }
   function release(e: WheelEvent) {
     if (e.deltaY < 0) stick = false;
@@ -179,6 +219,7 @@
   // Follow the stream while the user is at the bottom.
   $effect(() => {
     entries.length;
+    start;
     activity.kind;
     const last = entries[entries.length - 1];
     if (last && 'text' in last) last.text;
@@ -535,9 +576,11 @@
 
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>
-    <div class="col">
+    <div class="col" bind:this={col}>
       {#if entries.length === 0}<div class="empty">{agent ? 'Nothing recorded for this subagent yet.' : "No messages yet. The agent's first reply will appear here."}</div>{/if}
-      {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
+      {#if start > 0}<button type="button" class="morekids earlier" onclick={showEarlier}>Show earlier ({start} more)</button>{/if}
+      {#each drawn as b, di (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
+        {@const bi = start + di}
         {@const bseq = b.kind === 'tool' ? b.use.seq : b.e.seq}
         {@const run = runOf.get(bi)}
         {#if shownWithRewinds(bseq, rewinds, rewindOpen)}
@@ -751,6 +794,7 @@
   .kid .thead { padding-top: 1px; padding-bottom: 1px; }
   .morekids { display: block; margin: 2px 0 2px 2px; padding: 1px 8px; font-size: var(--fs-xs); color: var(--fg-dim); background: var(--ctl); border: 0; border-radius: var(--r-pill); cursor: pointer; }
   .morekids:hover { color: var(--fg); }
+  .morekids.earlier { align-self: center; }
   details.prompt > summary { cursor: pointer; list-style: none; }
   details.prompt > summary::before { content: '▸ '; font-size: 9px; }
   details.prompt[open] > summary::before { content: '▾ '; }

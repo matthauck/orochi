@@ -75,6 +75,23 @@ export function prKey(r: PrRef): string {
   return `${r.forge}/${r.owner}/${r.repo}#${r.number}`.toLowerCase();
 }
 
+/**
+ * Is this task's conversation held in memory (opened or prefetched, see `loadTask`)? Events for any other
+ * task must not store its transcript, turns, comments or job output: nothing would ever free them, and
+ * opening the task fetches them all.
+ */
+export const isHeld = (s: State, taskId: string): boolean => !!s.transcripts[taskId];
+
+/** Forget what is held of a task besides its list row. Opening it again fetches it. */
+export function dropTaskData(s: State, taskId: string): void {
+  delete s.transcripts[taskId];
+  delete s.turns[taskId];
+  delete s.comments[taskId];
+  delete s.report[taskId];
+  const jobs = bgKey(taskId, '');
+  for (const k of Object.keys(s.bgOutput)) if (k.startsWith(jobs)) delete s.bgOutput[k];
+}
+
 export function emptyState(): State {
   return {
     version: null,
@@ -205,10 +222,8 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     case 'task_removed':
       delete s.tasks[ev.task_id];
-      delete s.transcripts[ev.task_id];
-      delete s.turns[ev.task_id];
-      delete s.comments[ev.task_id];
-      delete s.report[ev.task_id];
+      delete s.diffVersion[ev.task_id];
+      dropTaskData(s, ev.task_id);
       s.inbox = s.inbox.filter((i) => i.task_id !== ev.task_id);
       return {};
     case 'session_state_changed': {
@@ -220,9 +235,8 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     }
     case 'transcript_appended': {
-      s.transcripts[ev.entry.task_id] ??= [];
       const list = s.transcripts[ev.entry.task_id];
-      upsertEntry(list, ev.entry);
+      if (list) upsertEntry(list, ev.entry);
       return {};
     }
     case 'shell_output': {
@@ -231,6 +245,7 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     }
     case 'background_output': {
+      if (!isHeld(s, ev.task_id)) return {};
       const k = bgKey(ev.task_id, ev.id);
       s.bgOutput[k] = applyBgChunk(s.bgOutput[k], ev);
       return {};
@@ -253,10 +268,12 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return { refetchInbox: true };
     }
     case 'turn_snapshotted': {
-      s.turns[ev.task_id] ??= [];
-      const list = s.turns[ev.task_id];
-      upsertBy(list, ev.turn, (t) => t.n === ev.turn.n);
-      list.sort((a, b) => a.n - b.n);
+      if (isHeld(s, ev.task_id)) {
+        s.turns[ev.task_id] ??= [];
+        const list = s.turns[ev.task_id];
+        upsertBy(list, ev.turn, (t) => t.n === ev.turn.n);
+        list.sort((a, b) => a.n - b.n);
+      }
       const t = s.tasks[ev.task_id];
       if (t && t.turn_count < ev.turn.n) t.turn_count = ev.turn.n;
       s.diffVersion[ev.task_id] = (s.diffVersion[ev.task_id] ?? 0) + 1;
@@ -341,6 +358,7 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     case 'comment_created':
     case 'comment_updated': {
+      if (!isHeld(s, ev.comment.task_id)) return {};
       // A comment is never unsent: a late `comment_created` (pending) must not undo the optimistic or
       // already-applied "sent" state of a comment sent right after it was created.
       const cur = s.comments[ev.comment.task_id]?.find((c) => c.id === ev.comment.id);
@@ -354,7 +372,7 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     }
     case 'comments_sent':
-      for (const c of ev.comments) upsertComment(s, c);
+      if (isHeld(s, ev.task_id)) for (const c of ev.comments) upsertComment(s, c);
       return {};
   }
 }

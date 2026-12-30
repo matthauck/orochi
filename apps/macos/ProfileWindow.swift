@@ -366,6 +366,12 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         cfg.websiteDataStore = .default()
         // Per-window content controller: the token and host scripts differ per profile.
         cfg.userContentController = userContent
+        // Activity Monitor names a page's process after its origin ("http://127.0.0.1:7878") unless told
+        // otherwise. Private API, so only when this WebKit has it.
+        let setProcessName = NSSelectorFromString("_setProcessDisplayName:")
+        if cfg.responds(to: setProcessName) {
+            cfg.perform(setProcessName, with: name == "local" ? "Orochi Web Content" : "Orochi Web Content (\(name))")
+        }
         webView = WKWebView(frame: .zero, configuration: cfg)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
