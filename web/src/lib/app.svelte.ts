@@ -13,10 +13,11 @@ import { composeMessage, displayRange, toggleReaction, type ViewSnapshot } from 
 import { wantsArchived, applyCollapsed, collapseSubtasks, buildSections, TASK_SORTS, TASK_SORT_LABEL, type TaskSort, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
+import { transcriptCtl } from './transcriptwindow';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { notDoneReason } from './archive';
 import { lastNotifyText, notifyTag, readEnabled, safeRoute, skipReason, support, writeEnabled, type LastNotify, type Permission, type Support } from './desktopNotify';
-import { applyEvent, emptyState, prKey, upsertEntry, upsertReplyEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
+import { applyEvent, dropTaskData, emptyState, prKey, upsertEntry, upsertReplyEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
@@ -27,7 +28,7 @@ import { queuedOf, refreshAfter } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, ReportChoice, ReportItem, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView, WorktreePrune,
+  AttachmentRef, Comment, CommentAnchor, ReportChoice, ReportItem, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView, TranscriptEntry, WorktreePrune,
 } from './types';
 import { formatBytes } from './attachments';
 
@@ -554,6 +555,7 @@ export function startSync(): () => void {
       if (e.type === 'task_updated' && finishing[e.task.id] && !store.tasks[e.task.id]?.archived_at) {
         store.tasks[e.task.id] = { ...store.tasks[e.task.id], archived_at: new Date().toISOString() };
       }
+      if (e.type === 'task_removed' || (e.type === 'task_updated' && e.task.archived_at)) freeArchived();
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();
       if (fx.refetchUsage) scheduleUsage();
@@ -629,17 +631,36 @@ export async function refetchAll() {
 
 // ---------- client cache (stale-while-revalidate) ----------
 // Transcript/turns/comments live in `store` (events keep them current); at most MAX_CACHED_TASKS tasks are kept,
-// least recently opened first out. Diffs and PR file lists live in bounded LRUs keyed by what they depend on.
+// least recently opened first out, and archived tasks are let go as soon as they are not open. Diffs and PR file lists live in bounded LRUs keyed by what they depend on.
 const MAX_CACHED_TASKS = 20;
 const taskLru = new Lru<true>(MAX_CACHED_TASKS, (id) => {
-  if (id === ui.taskId) return;
-  delete store.transcripts[id];
-  delete store.turns[id];
-  delete store.comments[id];
-  delete store.report[id];
-  transcriptLoaded.delete(id);
-  diffCache.invalidate(`${id}|`);
+  // The open task stays, and stays tracked, so it can still be evicted once closed.
+  if (id === ui.taskId) taskLru.set(id, true);
+  else freeTask(id);
 });
+function freeTask(id: string) {
+  taskLru.delete(id);
+  transcriptLoaded.delete(id);
+  delete taskRevalidatedAt[id];
+  delete completionCache[`task:${id}`];
+  dropTaskData(store, id);
+  diffCache.invalidate(`${id}|`);
+}
+/** Free the archived (or removed) tasks still held, except the open one. */
+function freeArchived() {
+  for (const id of taskLru.keys()) {
+    if (id !== ui.taskId && (!store.tasks[id] || store.tasks[id].archived_at)) freeTask(id);
+  }
+}
+/** PR details kept; the open one always stays. */
+const prLru = new Lru<true>(50, (k) => {
+  if (ui.prRef && prKey(ui.prRef) === k) prLru.set(k, true);
+  else delete store.prDetail[k];
+});
+function putPrDetail(k: string, d: (typeof store.prDetail)[string]) {
+  store.prDetail[k] = d;
+  prLru.set(k, true);
+}
 /** Task diffs by `task|from|to`; the live views are revalidated whenever the diff version bumps. */
 export const diffCache = createSwr<DiffResponse>(24);
 /** PR changed files by `pr|head_sha` (a new head is a new key). */
@@ -663,6 +684,7 @@ const REVALIDATE_AFTER_MS = 8000;
  */
 export function loadTask(id: string, force = false): Promise<void> {
   taskLru.set(id, true);
+  store.transcripts[id] ??= []; // held from here on: live events are kept (`isHeld`)
   const loaded = transcriptLoaded.has(id);
   if (loaded && !force && Date.now() - (taskRevalidatedAt[id] ?? 0) < REVALIDATE_AFTER_MS) return Promise.resolve();
   const running = taskInflight.get(id);
@@ -677,17 +699,18 @@ async function fetchTask(id: string) {
   const live = new Set<number>();
   liveDuringFetch.set(id, live);
   try {
-    store.transcripts[id] ??= [];
     const list = store.transcripts[id];
+    if (!list) return;
     const after = transcriptLoaded.has(id) ? refreshAfter(list) : 0;
     const [entries, turns, comments, report] = await Promise.all([
       fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
       // The report is extra: a failure to load it must not fail the task.
       api.listReport(id).catch(() => null),
     ]);
+    // Freed while the request ran: do not bring it back. Opened again since: `entries` may be only the tail.
+    if (store.transcripts[id] !== list) return void (await fetchTask(id));
     if (report) store.report[id] = report;
-    const target = (store.transcripts[id] ??= []);
-    mergeFetched(target, entries, live);
+    mergeFetched(list, entries, live);
     store.turns[id] = turns;
     store.comments[id] = comments;
     transcriptLoaded.add(id);
@@ -1042,6 +1065,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
     default:
       break;
   }
+  freeArchived();
   const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules' || r.kind === 'repos' || r.kind === 'forge';
   ui.mobilePane = pane;
   ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
@@ -1088,7 +1112,7 @@ async function fetchPr(ref: PrRef, k: string, markSeen: boolean) {
   if (markSeen) markedAt[k] = Date.now();
   try {
     const d = await api.getPr(ref);
-    store.prDetail[k] = d;
+    putPrDetail(k, d);
     const { detail: _d, events: _e, ...view } = d;
     store.prs[k] = view;
     if (markSeen) ui.prSeenBefore[k] = d.last_seen;
@@ -1182,7 +1206,7 @@ export async function refreshPr(ref: PrRef) {
   const k = prKey(ref);
   const d = await guard(api.prRefresh(ref));
   if (d) {
-    store.prDetail[k] = d;
+    putPrDetail(k, d);
     const { detail: _d, events: _e, ...view } = d;
     store.prs[k] = view;
     toast('PR refreshed from the forge');
@@ -1429,7 +1453,9 @@ export async function decide(permissionId: string, decision: Decision) {
   if (p && isQuestionTool(p.tool)) {
     if (decision === 'allow') {
       // A question is answered, not approved: bring its card into view instead.
-      const el = document.querySelector<HTMLElement>(`[data-question="${permissionId}"]`);
+      const card = () => document.querySelector<HTMLElement>(`[data-question="${permissionId}"]`);
+      if (!card()) await transcriptCtl.showAll?.();
+      const el = card();
       el?.scrollIntoView({ block: 'center' });
       el?.focus();
       toast('Pick an answer, then Answer');
@@ -1474,8 +1500,8 @@ export async function sendMessage(
   if (!t && !attachments.length) return false;
   const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id), spans, atReset));
   if (r) {
-    store.transcripts[taskId] ??= [];
-    addEntryIfAbsent(store.transcripts[taskId], r.entry);
+    const list = store.transcripts[taskId];
+    if (list) addEntryIfAbsent(list, r.entry);
   }
   return !!r;
 }
@@ -1535,12 +1561,17 @@ export async function interrupt(taskId: string, opts: { keepQueued?: boolean } =
   );
 }
 
+/** Store an entry a request returned, if the task is held (else opening it fetches the entry). */
+function putEntry(taskId: string, e: TranscriptEntry) {
+  const list = store.transcripts[taskId];
+  if (list) upsertEntry(list, e);
+}
+
 /** Run a `!` command in the task's worktree. Errors (no worktree yet, ...) become a toast. */
 export async function runShell(taskId: string, command: string): Promise<boolean> {
   try {
     const r = await api.runShell(taskId, command);
-    store.transcripts[taskId] ??= [];
-    upsertEntry(store.transcripts[taskId], r.entry);
+    putEntry(taskId, r.entry);
     return true;
   } catch (e) {
     toast(`Shell command not run: ${errMsg(e)}`, 'error');
@@ -1552,8 +1583,7 @@ export async function runShell(taskId: string, command: string): Promise<boolean
 export async function killShell(taskId: string, runId: string): Promise<void> {
   const r = await guard(api.killShell(taskId, runId));
   if (r) {
-    store.transcripts[taskId] ??= [];
-    upsertEntry(store.transcripts[taskId], r.entry);
+    putEntry(taskId, r.entry);
   }
 }
 
@@ -1610,7 +1640,8 @@ export async function stopBackground(taskId: string) {
 export async function steerQueuedMessage(taskId: string, seq: number): Promise<boolean> {
   try {
     const r = await api.steerQueuedMessage(taskId, seq);
-    upsertReplyEntry((store.transcripts[taskId] ??= []), r.entry);
+    const list = store.transcripts[taskId];
+    if (list) upsertReplyEntry(list, r.entry);
     return true;
   } catch (e) {
     const late = e instanceof ApiError && e.status === 409;
@@ -1668,8 +1699,7 @@ export async function rewindTask(taskId: string, seq: number, restore: RewindRes
   }
   try {
     const r = await api.rewind(taskId, seq, restore);
-    store.transcripts[taskId] ??= [];
-    upsertEntry(store.transcripts[taskId], r.entry);
+    putEntry(taskId, r.entry);
     void refetchTurns(taskId);
     if (r.restored) restoreToComposer(taskId, [r.restored.text]);
     const files = restore === 'both' && !r.code ? ' (no snapshot of the files to restore)' : '';
@@ -2216,8 +2246,7 @@ export async function sendComments(taskId: string, ids?: string[], note?: string
     toast(`Not sent, kept as pending: ${errMsg(e)}`, 'error');
     return false;
   }
-  store.transcripts[taskId] ??= [];
-  upsertEntry(store.transcripts[taskId], r.entry);
+  putEntry(taskId, r.entry);
   store.comments[taskId] = await api.listComments(taskId).catch(() => commentsFor(taskId));
   if (!ids || ids.length === n) ui.tray.note = '';
   toast(`Sent ${r.comment_ids.length} comment${r.comment_ids.length === 1 ? '' : 's'}${r.entry?.type === 'user_message' && r.entry.steered ? ' (sent mid-turn)' : r.queued ? ' (queued)' : ''}`);

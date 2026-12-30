@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { addEntryIfAbsent, applyEvent, emptyState, mergeFetched, prKey, upsertEntry, upsertReplyEntry } from './reduce';
+import { addEntryIfAbsent, applyEvent, dropTaskData, emptyState as blank, mergeFetched, prKey, upsertEntry, upsertReplyEntry } from './reduce';
 import type { TaskView, TranscriptEntry, TurnRecord } from './types';
+
+/** T1 is held (opened), so events about its conversation are kept. */
+const emptyState = () => {
+  const s = blank();
+  s.transcripts.T1 = [];
+  return s;
+};
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
   id: 'T1', title: 't', repo_id: 'R', slot_id: null, branch: null, kind: 'work', base_commit: null,
@@ -157,6 +164,34 @@ describe('applyEvent', () => {
     expect(failed.repoFailed?.clone?.error).toBe('boom');
     applyEvent(s, { type: 'repo_removed', repo_id: 'F' });
     expect(s.repos.map((r) => r.id)).toEqual(['R']);
+  });
+});
+
+describe('tasks that are not held', () => {
+  const evs = (id: string) => [
+    { type: 'transcript_appended', entry: { ...asst(1, 'a'), task_id: id } },
+    { type: 'turn_snapshotted', task_id: id, turn: { n: 1 } },
+    { type: 'background_output', task_id: id, id: 'j', offset: 0, data: 'x', output_bytes: 1 },
+    { type: 'comment_created', comment: { id: 'C', task_id: id, created_at: '1' } },
+    { type: 'comments_sent', task_id: id, comment_ids: ['C'], comments: [{ id: 'C', task_id: id, created_at: '1' }], message_text: '', queued: false },
+  ] as never[];
+  const kept = (s: ReturnType<typeof blank>) => [s.transcripts, s.turns, s.comments, s.bgOutput].map((m) => Object.keys(m).length);
+  it('keep nothing of their conversation, but still count turns and diffs', () => {
+    const s = blank();
+    applyEvent(s, { type: 'task_updated', task: task() });
+    for (const e of evs('T1')) applyEvent(s, e);
+    expect(kept(s)).toEqual([0, 0, 0, 0]);
+    expect(s.tasks.T1.turn_count).toBe(1);
+    expect(s.diffVersion.T1).toBe(1);
+  });
+  it('dropTaskData frees one task and leaves the others', () => {
+    const s = blank();
+    s.transcripts = { T1: [], T2: [] };
+    for (const e of [...evs('T1'), ...evs('T2')]) applyEvent(s, e);
+    expect(kept(s)).toEqual([2, 2, 2, 2]);
+    dropTaskData(s, 'T1');
+    expect(kept(s)).toEqual([1, 1, 1, 1]);
+    expect(s.transcripts.T2).toHaveLength(1);
   });
 });
 

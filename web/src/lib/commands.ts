@@ -1,5 +1,6 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
+import { transcriptCtl } from './transcriptwindow';
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import { pendingCount } from './report';
@@ -162,8 +163,13 @@ function jump(end: boolean) {
     return;
   }
   if (ui.focus === 'pane') {
-    const el = document.querySelector<HTMLElement>('[data-scroll]');
-    el?.scrollTo({ top: end ? el.scrollHeight : 0 });
+    const go = () => {
+      const el = document.querySelector<HTMLElement>('[data-scroll]');
+      el?.scrollTo({ top: end ? el.scrollHeight : 0 });
+    };
+    // The start of a long transcript may not be drawn yet.
+    if (!end && transcriptCtl.showAll) void transcriptCtl.showAll().then(go);
+    else go();
     return;
   }
   setCursor(end ? items().length - 1 : 0);
