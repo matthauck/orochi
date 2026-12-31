@@ -906,6 +906,51 @@ async fn thinking_is_coalesced_and_closed() {
     assert!(pos("thinking") < pos("assistant_text"));
 }
 
+/// A complete text is closed at once, not when the agent's next output arrives: a long tool call
+/// in the same message takes a while to write, and is only reported when it is complete.
+#[tokio::test]
+async fn text_closes_at_the_end_of_its_block() {
+    let fake = FakeHarness::scripted(vec![vec![]]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    let texts = || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["type"] == "assistant_text")
+            .map(|x| {
+                (
+                    x["text"].as_str().unwrap().to_string(),
+                    x["partial"] == true,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "one".into(),
+    });
+    wait_for("streaming text", || async {
+        texts().await == [("one".to_string(), true)]
+    })
+    .await;
+    probe.emit(HarnessEvent::BlockEnd);
+    wait_for("closed text", || async {
+        texts().await == [("one".to_string(), false)]
+    })
+    .await;
+    assert_eq!(e.task(&tid).await["agent_state"], "running");
+    // The next text of the turn is an entry of its own.
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "two".into(),
+    });
+    wait_for("second text", || async {
+        texts().await == [("one".to_string(), false), ("two".to_string(), true)]
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn permission_roundtrip() {
     let e = setup().await;

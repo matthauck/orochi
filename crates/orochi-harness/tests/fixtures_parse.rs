@@ -67,7 +67,7 @@ fn simple_without_partials() {
     }
     // the replayed user message and the reply are only checkpoints (their uuids);
     // post_turn_summary is skipped; the rate_limit_event becomes the account's limit windows
-    assert_eq!(evs.len(), 7);
+    assert_eq!(evs.len(), 8);
     let marks: Vec<&str> = evs
         .iter()
         .filter_map(|e| match e {
@@ -136,6 +136,13 @@ fn tool_and_followup_with_partials() {
     assert!(t.contains("The output is `orochi-ok`."));
     assert_eq!(t.matches("The output is").count(), 1);
     assert!(t.ends_with("Done"));
+    // every block ends, and a text ends before the tool call that follows it in its message
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e, HarnessEvent::BlockEnd))
+            .count(),
+        5
+    );
     // cost is a per-turn delta of the cumulative total
     let costs: Vec<f64> = evs
         .iter()
@@ -760,4 +767,28 @@ fn foreground_bash_moved_to_the_background() {
             .count(),
         1
     );
+}
+
+/// Text followed by a tool call in one message ends at its own block, before the call's input
+/// (which can take long to write) is complete.
+#[test]
+fn text_block_ends_before_the_tool_call_after_it() {
+    let mut p = StreamParser::new(true);
+    let lines = [
+        r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Now the fix."}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"Bash","input":{}}},"parent_tool_use_id":null}"#,
+    ];
+    let evs: Vec<HarnessEvent> = lines.iter().flat_map(|l| p.parse_line(l)).collect();
+    assert!(
+        matches!(
+            evs[..],
+            [HarnessEvent::AssistantText { .. }, HarnessEvent::BlockEnd]
+        ),
+        "{evs:?}"
+    );
+    // A subagent's blocks are not the main conversation's.
+    let nested = r#"{"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":"t0"}"#;
+    assert!(p.parse_line(nested).is_empty());
 }

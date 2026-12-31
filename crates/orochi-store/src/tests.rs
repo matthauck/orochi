@@ -506,6 +506,10 @@ async fn transcript_append_upsert_list() {
     assert_eq!(found.seq, 2);
     e2.kind = partial("hello wor", true);
     s.upsert_transcript(&e2).await.unwrap();
+    // Left open by a killed daemon: closed with the text it had, and only once.
+    e2.kind = partial("hello wor", false);
+    assert_eq!(s.close_partial_entries().await.unwrap(), [e2.clone()]);
+    assert!(s.close_partial_entries().await.unwrap().is_empty());
     e2.kind = partial("hello world", false);
     s.upsert_transcript(&e2).await.unwrap();
     let all = s.list_transcript(&t.id, 0, None).await.unwrap();

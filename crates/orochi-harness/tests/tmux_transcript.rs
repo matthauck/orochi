@@ -57,11 +57,12 @@ fn context_is_the_latest_message_prompt_size_reported_once_per_message() {
 #[test]
 fn plain_turn() {
     let ev = run_no_ctx("tmux_plain_turn.jsonl");
-    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert_eq!(ev.len(), 3, "{ev:?}");
     assert!(
         matches!(&ev[0], HarnessEvent::AssistantText { delta } if delta == "pong\nsecond line")
     );
-    match &ev[1] {
+    assert!(matches!(&ev[1], HarnessEvent::BlockEnd));
+    match &ev[2] {
         HarnessEvent::TurnEnd { stop_reason, usage } => {
             assert_eq!(stop_reason, "end_turn");
             assert!(usage.output_tokens > 0);
@@ -83,11 +84,15 @@ fn tool_turn() {
             HarnessEvent::ToolUse { .. } => "tool_use",
             HarnessEvent::ToolResult { .. } => "tool_result",
             HarnessEvent::AssistantText { .. } => "text",
+            HarnessEvent::BlockEnd => "block_end",
             HarnessEvent::TurnEnd { .. } => "turn_end",
             other => panic!("unexpected {other:?}"),
         })
         .collect();
-    assert_eq!(kinds, ["tool_use", "tool_result", "text", "turn_end"]);
+    assert_eq!(
+        kinds,
+        ["tool_use", "tool_result", "text", "block_end", "turn_end"]
+    );
     let HarnessEvent::ToolUse {
         id, name, input, ..
     } = &ev[0]
@@ -108,7 +113,7 @@ fn tool_turn() {
     assert_eq!(rid, id);
     assert!(*ok);
     assert!(summary.starts_with("File created"));
-    let HarnessEvent::TurnEnd { usage, .. } = &ev[3] else {
+    let HarnessEvent::TurnEnd { usage, .. } = &ev[4] else {
         unreachable!()
     };
     // two API calls (tool_use, then the final answer): usage is summed per message id

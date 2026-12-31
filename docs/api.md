@@ -250,12 +250,13 @@ File edits by a Codex task use the tool name `Edit` in `tool_use` entries and pe
 // contain earlier ones.
 { "seq": 9, ..., "type": "rewind", "from_seq": 4, "to_seq": 8, "turn": 2, "code": true }
 // Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)
-// via WS `transcript_appended` until partial=false. Clients replace by seq.
+// via WS `transcript_appended` until partial=false. Clients replace by seq. It closes when its text is
+// complete, not when the next entry follows; one left open by a daemon that was killed closes at the next start.
 // `thinking` entries stream the same way (same seq, growing `text`, `partial` true until the block closes).
 // `text` may be empty: current Claude Code often withholds the reasoning text, and `redacted_thinking`
 // carries none. Signatures / redacted payloads are never stored or sent. `duration_ms` (omitted while
 // partial) is how long the block was open, measured by the daemon. A thinking entry closes when assistant
-// text, a tool call or the turn end follows. Clients should tolerate unknown `type`s.
+// text, a tool call, the end of the block or the turn end follows. Clients should tolerate unknown `type`s.
 // A turn is "in flight" while the task's `agent_state` is `running`; there is no separate "thinking" state on
 // the wire, clients derive the live indicator from `agent_state` + the last transcript entry.
 

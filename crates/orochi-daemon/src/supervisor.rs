@@ -2075,12 +2075,25 @@ impl AppState {
         r
     }
 
+    /// Entries a killed daemon left streaming: nothing will ever finish them.
+    async fn close_stale_partials(&self) {
+        match self.store.close_partial_entries().await {
+            Ok(v) => {
+                for entry in v {
+                    self.publish(Event::TranscriptAppended { entry });
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not close stale partial entries"),
+        }
+    }
+
     async fn recover_state_inner(self: &Arc<Self>) -> ApiResult<Recovery> {
         let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
         // Before anything can resume a session next to its old process.
         crate::leftovers::stop_all(&self.info.run_dir()).await;
         self.deny_stale_permissions().await;
         self.finish_stale_shell_runs().await;
+        self.close_stale_partials().await;
         let killed = self.stop_subwork_after_restart().await;
         let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut idle_queued: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
@@ -3008,6 +3021,7 @@ impl Runner {
                     }
                 }
             }
+            HarnessEvent::BlockEnd => self.flush(true).await,
             // Like a subagent's tool call: appended as is, leaving the main reply alone.
             HarnessEvent::SubagentText {
                 parent,

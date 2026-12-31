@@ -72,6 +72,7 @@ fn shape(events: &[HarnessEvent]) -> Vec<String> {
         .iter()
         .map(|e| match e {
             HarnessEvent::AssistantText { delta } => format!("text:{delta}"),
+            HarnessEvent::BlockEnd => "block_end".into(),
             HarnessEvent::Thinking { delta } => format!("thinking:{delta}"),
             HarnessEvent::ToolUse { id, name, .. } => format!("use:{name}:{}", &id[..4]),
             HarnessEvent::ToolResult { ok, summary, .. } => format!("result:{ok}:{summary:?}"),
@@ -104,6 +105,7 @@ fn simple_ls_turn() {
             "text:\n",
             "text:b",
             "text:.md",
+            "block_end",
             "context:Some(13476)/Some(258400)",
             "rate_limits",
             "checkpoint",
