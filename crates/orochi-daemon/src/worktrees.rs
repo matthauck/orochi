@@ -1795,6 +1795,13 @@ fn check_settings_target(clone: &std::path::Path, path: &std::path::Path) -> Res
     Ok(())
 }
 
+/// Part of [`worktree_prompt`], before and after entering a worktree: a session resumed inside
+/// its worktree gets only the second text. Claude's shell stays where a `cd` leaves it, and one
+/// `cd` into a subdirectory is what starts agents prefixing every later command.
+const NO_CD_PROMPT: &str = "The shell stays in the worktree between commands, so do not prefix \
+     commands with `cd` to it; for a subdirectory use a subshell (`(cd sub && …)`) or a path, so \
+     that the next command still runs at the root.";
+
 /// Add-on to the session system prompt (`--append-system-prompt-file`).
 ///
 /// The system prompt says *when* to use an orochi tool and states the hard rules; *how* to use
@@ -1802,18 +1809,19 @@ fn check_settings_target(clone: &std::path::Path, path: &std::path::Path) -> Res
 /// keep it short and do not repeat a tool description here.
 pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     if in_slot {
-        "You are in your own git worktree on your own branch; commit there as usual. \
-         ExitWorktree leaves it."
-            .to_string()
+        format!(
+            "You are in your own git worktree on your own branch; commit there as usual. \
+             {NO_CD_PROMPT} ExitWorktree leaves it."
+        )
     } else {
+        format!(
         "You start in the root of this repo's orochi clone, not a checkout: `.bare/` is the bare \
          repo and `wt/main/` a shared checkout of the default branch (kept fast-forwarded, but \
          it can lag origin; compare against `origin/<default branch>` when freshness matters). \
          Read and run read-only commands in `wt/main/`; never edit there. Before any edit, file \
          change, branch or commit, call EnterWorktree (the user asks for a worktree for every \
-         change) and work only inside it; the shell is in it from then on, so do not start commands \
-         with `cd` to it. Then read `CLAUDE.md` / `AGENTS.md` at the worktree root (Claude Code does not load them on entering) and follow them."
-            .to_string()
+         change) and work only inside it. {NO_CD_PROMPT} Then read `CLAUDE.md` / `AGENTS.md` at the worktree root (Claude Code does not load them on entering) and follow them."
+        )
     }
 }
 
@@ -1916,6 +1924,13 @@ fn requested_branch(task: &Task, name: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worktree_prompt_says_not_to_cd_before_and_after_entering() {
+        for in_slot in [true, false] {
+            assert!(super::worktree_prompt(in_slot).contains(super::NO_CD_PROMPT));
+        }
+    }
+
     use super::*;
 
     #[test]
