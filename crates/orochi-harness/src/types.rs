@@ -303,6 +303,11 @@ pub enum HarnessEvent {
     Thinking {
         delta: String,
     },
+    /// The main conversation's current text or thinking block is complete: no more deltas for
+    /// it. What comes next can take a while (a tool call is only reported once its whole input
+    /// is written), so the daemon closes the streaming transcript entry here instead of
+    /// waiting for it. May also follow other blocks, where it means nothing.
+    BlockEnd,
     /// A whole text or thinking block a subagent wrote (never a delta): its working prose, and
     /// its final report. `parent` is the tool_use id of the Task/Agent call that started it.
     /// Kept apart from `AssistantText`/`Thinking`, which are the main conversation's.

@@ -398,6 +398,9 @@ impl StreamParser {
                 self.streamed.reset(id);
             }
         }
+        if ev["type"] == "content_block_stop" {
+            return vec![HarnessEvent::BlockEnd];
+        }
         if ev["type"] == "content_block_start"
             && matches!(
                 ev["content_block"]["type"].as_str(),
@@ -466,6 +469,7 @@ impl StreamParser {
                         out.push(HarnessEvent::AssistantText {
                             delta: t.to_string(),
                         });
+                        out.push(HarnessEvent::BlockEnd);
                     }
                 }
                 // Partial mode: the text came as deltas, unless this block was never streamed.

@@ -605,10 +605,14 @@ impl Translator {
         match item["type"].as_str().unwrap_or("") {
             "agentMessage" => {
                 let text = str_of(item, "text");
-                if self.streamed.remove(&id) || text.is_empty() {
+                let end = Out::Event(HarnessEvent::BlockEnd);
+                if self.streamed.remove(&id) {
+                    return vec![end];
+                }
+                if text.is_empty() {
                     return vec![];
                 }
-                vec![Out::Event(HarnessEvent::AssistantText { delta: text })]
+                vec![Out::Event(HarnessEvent::AssistantText { delta: text }), end]
             }
             "reasoning" => {
                 if self.streamed.remove(&id) {

@@ -283,6 +283,8 @@ impl TranscriptParser {
                         out.push(HarnessEvent::AssistantText {
                             delta: t.to_string(),
                         });
+                        // Always a whole block, never a delta.
+                        out.push(HarnessEvent::BlockEnd);
                     }
                 }
                 Some("thinking") => {

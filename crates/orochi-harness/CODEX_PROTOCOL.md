@@ -98,7 +98,7 @@ Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to 
 
 | Notification | Event |
 |---|---|
-| `item/agentMessage/delta` | `AssistantText` (a completed message with no deltas is emitted whole) |
+| `item/agentMessage/delta` | `AssistantText` (a completed message with no deltas is emitted whole); its `item/completed` -> `BlockEnd` |
 | `item/reasoning/textDelta`, `.../summaryTextDelta` | `Thinking` |
 | `item/started` commandExecution / fileChange / mcpToolCall / dynamicToolCall / webSearch / imageView / collabAgentToolCall | `ToolUse` named `Bash` / `Edit` / `mcp__<server>__<tool>` / `<tool>` / `WebSearch` / `ImageView` / `collab__<tool>` |
 | `item/completed` of those | `ToolResult` (`ok` from status/exit code; summary = output, 500 chars) |

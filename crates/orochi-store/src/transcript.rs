@@ -184,6 +184,19 @@ impl Store {
         Ok(n as u64)
     }
 
+    /// Close every entry still marked `partial` (after a daemon restart: nothing streams into
+    /// them any more); returns them.
+    pub async fn close_partial_entries(&self) -> Result<Vec<TranscriptEntry>> {
+        let rows = sqlx::query(
+            "UPDATE transcript SET kind=json_set(kind,'$.partial',json('false'))
+             WHERE json_extract(kind,'$.type') IN ('assistant_text','thinking')
+             AND json_extract(kind,'$.partial')=1 RETURNING *",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(entry_from_row).collect()
+    }
+
     /// The assistant_text entry for `message_id` (to continue streaming a partial).
     pub async fn find_assistant_entry(
         &self,
