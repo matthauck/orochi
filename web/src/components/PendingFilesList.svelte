@@ -4,12 +4,14 @@
   import { fileBadge, formatBytes } from '../lib/attachments';
   import type { PendingFiles } from '../lib/pendingFiles.svelte';
 
-  let { files, disabled = false }: { files: PendingFiles; disabled?: boolean } = $props();
+  /** `hidden`: attachment ids not to show (already on a message in the transcript). */
+  let { files, hidden = null, disabled = false }: { files: PendingFiles; hidden?: ReadonlySet<string> | null; disabled?: boolean } = $props();
+  const shown = $derived(hidden ? files.items.filter((p) => !p.ref || !hidden.has(p.ref.id)) : files.items);
 </script>
 
-{#if files.items.length}
+{#if shown.length}
   <ul class="thumbs" aria-label="Attached files">
-    {#each files.items as p (p.key)}
+    {#each shown as p (p.key)}
       {#if p.url}
         <li class="thumb" class:uploaded={!!p.ref}>
           <button type="button" class="view" onclick={() => p.url && (ui.imageView = { src: p.url, alt: p.file.name || 'Pasted image', name: p.file.name || undefined })} title="View full size"><img src={p.url} alt={p.file.name || 'Pasted image'} /></button>

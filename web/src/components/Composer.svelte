@@ -5,7 +5,7 @@
   import { orochiSlash, withOrochiSlash } from '../lib/slash';
   import { can, capsOf } from '../lib/capabilities';
   import { attachToDraft, shellCommand } from '../lib/shell';
-  import { attachmentCountLabel, canSendMessage } from '../lib/attachments';
+  import { attachmentCountLabel, canSendMessage, shownAttachmentIds } from '../lib/attachments';
   import { insertAtCaret, PendingFiles } from '../lib/pendingFiles.svelte';
   import { appendRestored, queuedOf } from '../lib/interrupt';
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
@@ -145,6 +145,10 @@
   const shellOf = (t: string) => (ui.whoami.scope === 'mobile' ? null : shellCommand(t));
   const shellCmd = $derived(shellOf(text));
   const canSend = $derived(shellCmd !== null ? !!shellCmd && !sending : canSendMessage(text, files.items.length, sending));
+
+  // The daemon answers a send only once the agent took the message, which can be long after the
+  // transcript shows it. Hide its files from then on, but keep them: a failed send brings them back.
+  const landed = $derived(sending && files.items.some((p) => p.ref) ? shownAttachmentIds(store.transcripts[task.id]) : null);
 
   // ---- attachments (paste / drop / pick): images inline, any other file by path. Uploaded when the message is sent; a ref is kept after
   // a successful upload so a retry after a failed send does not upload again.
@@ -353,7 +357,7 @@
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
     onclick={(e) => { if (e.target === e.currentTarget) el?.focus(); }}>
     {#if dragging}<div class="dropHint" aria-hidden="true">Drop files to attach</div>{/if}
-    <PendingFilesList files={files} disabled={sending} />
+    <PendingFilesList {files} hidden={landed} disabled={sending} />
     <textarea
       bind:this={el}
       bind:value={text}
