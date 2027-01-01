@@ -2,6 +2,7 @@
 //
 // PNG/JPEG/GIF/WebP images are sent to the agent inline; every other file (PDF, text, ...) is
 // stored by the daemon and referenced by path, and the agent reads it itself.
+import type { TranscriptEntry } from './types';
 
 /** Per inline image. The daemon accepts up to 10 MB; the client stays well below it. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -80,6 +81,15 @@ export function planAdd<F extends FileLike>(existing: number, incoming: F[]): Ad
 /** A message can be sent with no text when at least one file is attached. */
 export function canSendMessage(text: string, attachments: number, busy: boolean): boolean {
   return !busy && (text.trim().length > 0 || attachments > 0);
+}
+
+/** Ids of the attachments on messages the transcript shows (withdrawn ones do not count). */
+export function shownAttachmentIds(entries: readonly TranscriptEntry[] | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const e of entries ?? []) {
+    if (e.type === 'user_message' && !e.withdrawn) for (const a of e.attachments ?? []) ids.add(a.id);
+  }
+  return ids;
 }
 
 /** `1 image`, `2 files`, `1 image, 2 files` for compact lists (queued messages). */

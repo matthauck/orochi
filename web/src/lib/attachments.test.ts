@@ -11,8 +11,10 @@ import {
   isInlineImage,
   opensInBrowser,
   planAdd,
+  shownAttachmentIds,
   stripImageMarks,
 } from './attachments';
+import type { TranscriptEntry } from './types';
 
 const img = (type = 'image/png', size = 1000, name = 'a.png') => ({ type, size, name });
 
@@ -102,5 +104,14 @@ describe('stripImageMarks', () => {
     expect(stripImageMarks('a\uFFFCb\n\uFFFC')).toEqual({ text: 'ab\n', images: 2 });
     expect(stripImageMarks('\uFFFC\n')).toEqual({ text: '', images: 1 });
     expect(stripImageMarks(' \n')).toEqual({ text: ' \n', images: 0 });
+  });
+});
+
+describe('shownAttachmentIds', () => {
+  const um = (seq: number, ids: string[], withdrawn = false) =>
+    ({ seq, task_id: 'T', session_id: null, ts: '', type: 'user_message', text: '', queued: false, withdrawn, attachments: ids.map((id) => ({ id, media_type: 'image/png', size: 1 })) }) as TranscriptEntry;
+  it('collects the attachments of messages, not of withdrawn ones', () => {
+    expect([...shownAttachmentIds([um(1, ['a', 'b']), um(2, ['c'], true), um(3, ['d'])])]).toEqual(['a', 'b', 'd']);
+    expect(shownAttachmentIds(undefined).size).toBe(0);
   });
 });
